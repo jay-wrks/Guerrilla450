@@ -1,0 +1,3 @@
+[submodule "BetterAuto"]
+	path = BetterAuto
+	url = https://github.com/simoneluconi/BetterAuto.git

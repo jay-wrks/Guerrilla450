@@ -9,7 +9,7 @@ The launcher should be designed for the round visible area rather than merely sh
 ## Review scope and revisions
 
 - REau checkout reviewed: `5ac0396` (`Initial commit`).
-- BetterAuto checkout reviewed under `_research/BetterAuto`: `e66e3fd` (shallow checkout of `main`).
+- BetterAuto checkout reviewed under `BetterAuto/`: `e66e3fd` (shallow checkout of `main`).
 - This is a static source and documentation review. No builds or tests were run, and no production source files were changed.
 
 ## Finding
