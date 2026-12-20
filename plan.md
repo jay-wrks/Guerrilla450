@@ -190,3 +190,19 @@ Run only after implementation is authorized and available; this review did not r
 ## Decision
 
 Proceed with a small **protocol proof** first, not a full UI rewrite. It is the cheapest way to establish whether BetterAuto's AAP implementation is accepted by REau and whether the stream survives the two-app lifecycle. In parallel, manually prove the target apps in BetterAuto's `PhoneAppDisplay`. If that app path fails, BetterAuto can still provide its own launcher and built-in map, but it will not meet a requirement to launch those specific third-party apps.
+
+## Implementation progress (2026-12-20)
+
+- Created `Guider/` as an independently buildable Android Compose app. It has a round launcher preview, D-pad focus controls, a projection-provider interface, and a local listener probe. This is a runnable shell/prototype; it does not contain either source app's projection implementation yet.
+- Built and ran Guider on the API 36.1 emulator. `:app:connectedDebugAndroidTest` passes both Compose instrumentation tests.
+- Built BetterAuto and ran its transport unit test. Emulator inspection found the listener bound to IPv6 loopback while REau connects to IPv4 `127.0.0.1`. Changed the listener to explicit IPv4 loopback and added an address assertion.
+- Kept the BetterAuto debug listener armed after the Guider probe disconnects. Emulator evidence: Guider's TCP probe connected to port 5277; BetterAuto logged the session ending and reopened the listener on `127.0.0.1:5277`.
+- This establishes local TCP reachability and listener recovery only. AAP negotiation, TLS/services, H.264 frames, Android app display, audio, and REau dashboard integration remain unverified and are the next protocol-proof work.
+
+Commands run successfully:
+
+```text
+Guider/: ./gradlew :app:assembleDebug
+Guider/: ./gradlew :app:connectedDebugAndroidTest
+BetterAuto/: bash gradlew :app:testDebugUnitTest --tests 'com.simoneluconi.betterauto.transport.TcpTransportTest' :app:assembleDebug
+```

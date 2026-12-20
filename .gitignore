@@ -1,0 +1,9 @@
+# Local Android/Gradle state
+.gradle/
+**/.gradle/
+**/build/
+**/local.properties
+*.iml
+
+# IDE metadata
+.idea/
