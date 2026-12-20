@@ -17,8 +17,8 @@ Keep REau and BetterAuto independently buildable while features are ported or ex
 ## First implementation milestones
 
 1. **Done:** create the Guider Android project, round launcher preview, focus pad, and provider lifecycle boundary.
-2. **In progress:** prove the local AAP connection and H.264 path with one first frame and clean disconnect/reconnect. The IPv4 port reachability check is confirmed on the emulator; the AAP handshake and video are still unverified.
-3. Add provider lifecycle and feature compatibility reporting.
+2. **Done on emulator:** REau and BetterAuto complete AAP 1.2 and TLS 1.2 negotiation; REau accepts BetterAuto's service list and decodes its first H.264 frame. REau stop triggers a clean close and BetterAuto re-arms the listener.
+3. **Next:** verify controls and individual channel compatibility, then add provider lifecycle and feature compatibility reporting.
 4. Adapt the launcher to the round screen and verify joystick focus.
 5. Validate each required app, audio route, and dashboard card on real hardware before marking feature parity.
 
@@ -28,5 +28,7 @@ Keep REau and BetterAuto independently buildable while features are ported or ex
 - Two Compose instrumentation tests pass: the launcher/provider screen appears, and focus moves across launcher targets using the pad.
 - BetterAuto's debug build installs on the emulator. Its listener now binds IPv4 loopback, matching REau's `127.0.0.1` client address, and re-arms after a client disconnect.
 - A Guider port probe reached BetterAuto on `127.0.0.1:5277`; BetterAuto logged the accepted TCP session and re-opened its listener. This proves TCP reachability only. The probe closes without an AAP handshake, so no video or feature compatibility has been established.
+- A focused REau instrumentation test now exercises the real pair: AAP 1.2, TLS 1.2, service discovery, 800×480 at 30 fps, channel opening, and a decoded H.264 frame. Stopping REau is followed by BetterAuto reopening the listener. This is the first end-to-end stream proof; channel semantics and dashboard input are not yet validated.
+- The full REau instrumentation suite is currently blocked by the emulator's missing `InputManager.getInstance` API used by its Espresso dependency. The focused protocol test is filtered and passes independently.
 
 See the root [`plan.md`](../plan.md) for the full evidence and staged validation plan.

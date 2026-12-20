@@ -197,7 +197,9 @@ Proceed with a small **protocol proof** first, not a full UI rewrite. It is the 
 - Built and ran Guider on the API 36.1 emulator. `:app:connectedDebugAndroidTest` passes both Compose instrumentation tests.
 - Built BetterAuto and ran its transport unit test. Emulator inspection found the listener bound to IPv6 loopback while REau connects to IPv4 `127.0.0.1`. Changed the listener to explicit IPv4 loopback and added an address assertion.
 - Kept the BetterAuto debug listener armed after the Guider probe disconnects. Emulator evidence: Guider's TCP probe connected to port 5277; BetterAuto logged the session ending and reopened the listener on `127.0.0.1:5277`.
-- This establishes local TCP reachability and listener recovery only. AAP negotiation, TLS/services, H.264 frames, Android app display, audio, and REau dashboard integration remain unverified and are the next protocol-proof work.
+- Added and ran `REau/app/src/androidTest/java/com/reau/app/aa/BetterAutoInteropTest.kt` against BetterAuto's debug listener on the same emulator. It passed AAP 1.2 negotiation, TLS 1.2, service discovery, video/input channel setup and first H.264 decode (800×480 at 30 fps). REau then stopped with a clean session close and BetterAuto reopened port 5277.
+- The first interop attempt failed after TLS because BetterAuto's three optional PNG icons made its service-discovery request larger than one AAP frame. REau does not reassemble fragmented control messages. BetterAuto's development listener now omits those optional icons; normal sessions still include them. This is a focused workaround and does not fix general AAP control-fragment reassembly in REau.
+- The first full REau instrumentation run hit the existing `InputManager.getInstance` / Espresso incompatibility on API 36 and was stopped after 31 of 803 tests. The filtered protocol smoke test passed. Dashboard input behavior, per-channel feature semantics, audio, hosted phone apps, and real Tripper hardware remain unverified.
 
 Commands run successfully:
 
@@ -205,4 +207,5 @@ Commands run successfully:
 Guider/: ./gradlew :app:assembleDebug
 Guider/: ./gradlew :app:connectedDebugAndroidTest
 BetterAuto/: bash gradlew :app:testDebugUnitTest --tests 'com.simoneluconi.betterauto.transport.TcpTransportTest' :app:assembleDebug
+REau/: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.reau.app.aa.BetterAutoInteropTest
 ```
