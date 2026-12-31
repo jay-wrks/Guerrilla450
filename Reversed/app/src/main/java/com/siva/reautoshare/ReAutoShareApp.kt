@@ -61,6 +61,7 @@ import com.siva.reautoshare.platform.DashProtocolPhase
 import com.siva.reautoshare.platform.DashProtocolSnapshot
 import com.siva.reautoshare.platform.DashPictureEncoder
 import com.siva.reautoshare.platform.LiveDashGpsSource
+import com.siva.reautoshare.platform.LiveDashCallSource
 import com.siva.reautoshare.platform.LiveDashPictureSource
 import com.siva.reautoshare.platform.NearbyBikeWifi
 import com.siva.reautoshare.platform.DeviceChoiceState
@@ -125,7 +126,8 @@ fun ReAutoShareApp(
     val context = LocalContext.current
     var nearbyAllowed by remember { mutableStateOf(nearbyDevicesAllowed(context)) }
     var locationAllowed by remember { mutableStateOf(locationPermissionGranted(context)) }
-    val bluetoothWatcher = remember { BluetoothWatcher(context) {} }
+    var bluetoothRevision by remember { mutableIntStateOf(0) }
+    val bluetoothWatcher = remember { BluetoothWatcher(context) { bluetoothRevision++ } }
     DisposableEffect(bluetoothWatcher, nearbyAllowed) {
         if (nearbyAllowed) bluetoothWatcher.start()
         onDispose { bluetoothWatcher.close() }
@@ -159,6 +161,21 @@ fun ReAutoShareApp(
             openAppDetails(context, onMessage)
         } else {
             onMessage("Precise location is needed for speed and Wi-Fi names")
+        }
+    }
+    val callPermissions = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        if (listOf(
+                Manifest.permission.READ_PHONE_STATE,
+                Manifest.permission.ANSWER_PHONE_CALLS,
+                Manifest.permission.READ_CONTACTS,
+                Manifest.permission.CALL_PHONE,
+            ).all { grants[it] == true }
+        ) {
+            onMessage("Calls and starred contacts allowed")
+        } else {
+            onMessage("Calls need phone and contacts permissions")
         }
     }
     val pickGpx = rememberLauncherForActivityResult(
@@ -212,6 +229,7 @@ fun ReAutoShareApp(
                     bluetoothOn = bluetoothWatcher.isOn(),
                     deviceRepository = remember { DeviceRepository(context) },
                     bluetoothWatcher = bluetoothWatcher,
+                    bluetoothRevision = bluetoothRevision,
                     locationAllowed = locationAllowed,
                     onRequestLocation = {
                         if (Build.VERSION.SDK_INT >= 23) {
@@ -228,6 +246,16 @@ fun ReAutoShareApp(
                         } else {
                             locationAllowed = true
                         }
+                    },
+                    onRequestCalls = {
+                        callPermissions.launch(
+                            arrayOf(
+                                Manifest.permission.READ_PHONE_STATE,
+                                Manifest.permission.ANSWER_PHONE_CALLS,
+                                Manifest.permission.READ_CONTACTS,
+                                Manifest.permission.CALL_PHONE,
+                            ),
+                        )
                     },
                 )
             }
@@ -270,23 +298,32 @@ private fun MainNavigation(
     bluetoothOn: Boolean,
     deviceRepository: DeviceRepository,
     bluetoothWatcher: BluetoothWatcher,
+    bluetoothRevision: Int,
     locationAllowed: Boolean,
     onRequestLocation: () -> Unit,
+    onRequestCalls: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val context = LocalContext.current
     val rideRecorder = remember { RideRecorder.get(context) }
     val liveDashState = remember { LiveDashState(context) }
     val liveDashGps = remember { LiveDashGpsSource(context) }
+    val callSource = remember { LiveDashCallSource(context) }
+    val testSound = remember { DeviceTestSound(context) }
     val bikeConnectionController = remember { BikeConnectionController(context) }
     val dashProtocol = remember { DashProtocolClient(context) }
-    val dashInputController = remember { DashInputController(context) }
+    val dashInputController = remember {
+        DashInputController(context, callSource, testSound) {
+            bluetoothWatcher.start()
+            bluetoothWatcher.refresh()
+            bluetoothWatcher.allowed() && bluetoothWatcher.exists()
+        }
+    }
     val dashPictureSource = remember { LiveDashPictureSource() }
     dashProtocol.onDashButton = dashInputController::hear
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
     val settingsStore = remember { LocalSettingsStore(context) }
-    val testSound = remember { DeviceTestSound(context) }
     val deviceNotice = remember { DeviceNoticeNotifier(context) }
     bikeConnectionController.autoReconnect = settingsStore.autoConnect()
     var activeRide by rememberSaveable { mutableStateOf(rideRecorder.isActive()) }
@@ -394,6 +431,8 @@ private fun MainNavigation(
             dashProtocolWasLive = dashIsLive
             dashProtocolSession = dashProtocol.sessionId()
             music = liveDashState.music()
+            dashInputController.updateCalls(callSource.snapshot())
+            dashInputController.updateDevices(deviceSnapshots, nearbyAllowed)
             dashPictureSource.update(
                 liveRide,
                 music,
@@ -460,7 +499,7 @@ private fun MainNavigation(
             bikeConnectionController.close()
         }
     }
-    LaunchedEffect(bluetoothWatcher, activeRide) {
+    LaunchedEffect(bluetoothWatcher, activeRide, bluetoothRevision) {
         while (isActive) {
             val notices = deviceRepository.update(
                 links = bluetoothWatcher.links(),
@@ -566,6 +605,7 @@ private fun MainNavigation(
                     onMessage = onMessage,
                     onOpenPlan = onOpenPlan,
                     onOpenMusicAccess = { openMusicAccess(context, onMessage) },
+                    onRequestCalls = onRequestCalls,
                     onScanBikes = {
                         nearbyBikes = bikeConnectionController.scan { nearbyBikes = it }
                     },
@@ -893,6 +933,7 @@ private fun DashScreen(
     onMessage: (String) -> Unit,
     onOpenPlan: () -> Unit,
     onOpenMusicAccess: () -> Unit,
+    onRequestCalls: () -> Unit,
     onScanBikes: () -> Unit,
     onConnectBike: (NearbyBikeWifi, String) -> Unit,
     onDisconnectBike: () -> Unit,
@@ -1046,8 +1087,8 @@ private fun DashScreen(
         ActionCard("Plan a ride", "Plan a ride to see the rain along your route") {
             onOpenPlan()
         }
-        ActionCard("Calls and contacts", "Caller names need music controls") {
-            onMessage("Call and music permissions are required")
+        ActionCard("Calls and contacts", "Allow phone and contacts access to use calls") {
+            onRequestCalls()
         }
         ActionCard("Try the joystick", "Press, left, right, and down controls") {
             onMessage("Joystick hardware is not connected")

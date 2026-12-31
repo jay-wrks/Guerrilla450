@@ -21,6 +21,13 @@ data class MusicSnapshot(
     val durationMillis: Long = 0L,
     val positionUpdatedAtMillis: Long = 0L,
     val playbackSpeed: Float = 1.0f,
+    val youtubeTitle: String? = null,
+    val youtubeArtist: String? = null,
+    val youtubePlaying: Boolean = false,
+    val youtubePositionMillis: Long = 0L,
+    val youtubeDurationMillis: Long = 0L,
+    val youtubePositionUpdatedAtMillis: Long = 0L,
+    val youtubePlaybackSpeed: Float = 1.0f,
 )
 
 class LiveDashState(context: Context) {
@@ -59,6 +66,13 @@ class LiveDashState(context: Context) {
         durationMillis = preferences.getLong(KEY_DURATION, 0L),
         positionUpdatedAtMillis = preferences.getLong(KEY_POSITION_UPDATED, 0L),
         playbackSpeed = preferences.getFloat(KEY_PLAYBACK_SPEED, 1.0f),
+        youtubeTitle = preferences.getString(KEY_YOUTUBE_TITLE, null),
+        youtubeArtist = preferences.getString(KEY_YOUTUBE_ARTIST, null),
+        youtubePlaying = preferences.getBoolean(KEY_YOUTUBE_PLAYING, false),
+        youtubePositionMillis = preferences.getLong(KEY_YOUTUBE_POSITION, 0L),
+        youtubeDurationMillis = preferences.getLong(KEY_YOUTUBE_DURATION, 0L),
+        youtubePositionUpdatedAtMillis = preferences.getLong(KEY_YOUTUBE_POSITION_UPDATED, 0L),
+        youtubePlaybackSpeed = preferences.getFloat(KEY_YOUTUBE_PLAYBACK_SPEED, 1.0f),
     )
 
     companion object {
@@ -71,5 +85,12 @@ class LiveDashState(context: Context) {
         private const val KEY_DURATION = "duration"
         private const val KEY_POSITION_UPDATED = "since"
         private const val KEY_PLAYBACK_SPEED = "speed"
+        const val KEY_YOUTUBE_TITLE = "youtube_title"
+        const val KEY_YOUTUBE_ARTIST = "youtube_artist"
+        const val KEY_YOUTUBE_PLAYING = "youtube_playing"
+        const val KEY_YOUTUBE_POSITION = "youtube_position"
+        const val KEY_YOUTUBE_DURATION = "youtube_duration"
+        const val KEY_YOUTUBE_POSITION_UPDATED = "youtube_since"
+        const val KEY_YOUTUBE_PLAYBACK_SPEED = "youtube_speed"
     }
 }

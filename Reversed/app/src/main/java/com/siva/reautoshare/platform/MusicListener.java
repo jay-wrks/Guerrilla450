@@ -24,6 +24,7 @@ import java.util.List;
  */
 public final class MusicListener extends NotificationListenerService {
     private static volatile MediaController activeController;
+    private static volatile MediaController youtubeController;
     private MediaSessionManager manager;
     private MediaSessionManager.OnActiveSessionsChangedListener sessions;
     private final List<MediaController> observed = new ArrayList<>();
@@ -129,8 +130,18 @@ public final class MusicListener extends NotificationListenerService {
                 }
             }
         }
+        MediaController youtube = null;
+        for (MediaController controller : observed) {
+            if ("com.google.android.youtube".equals(controller.getPackageName())) {
+                youtube = controller;
+                break;
+            }
+        }
+        youtubeController = youtube;
+        persistYoutube(youtube);
         if (chosen == null) {
             clear(true);
+            youtubeController = youtube;
             return;
         }
 
@@ -217,6 +228,78 @@ public final class MusicListener extends NotificationListenerService {
         return true;
     }
 
+    public static boolean sendVideo(int key) {
+        MediaController controller = youtubeController;
+        if (controller == null) return false;
+        MediaController.TransportControls controls = controller.getTransportControls();
+        PlaybackState playback = controller.getPlaybackState();
+        boolean playing = playback != null &&
+                playback.getState() == PlaybackState.STATE_PLAYING;
+        switch (key) {
+            case 0:
+                if (playing) {
+                    controls.pause();
+                } else {
+                    controls.play();
+                }
+                return true;
+            case 1:
+                controls.skipToNext();
+                return true;
+            case 2:
+                controls.skipToPrevious();
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void persistYoutube(MediaController controller) {
+        SharedPreferences.Editor editor = getSharedPreferences("music_state", MODE_PRIVATE).edit();
+        if (controller == null || !hasSong(controller)) {
+            editor.remove(LiveDashState.KEY_YOUTUBE_TITLE)
+                    .remove(LiveDashState.KEY_YOUTUBE_ARTIST)
+                    .putBoolean(LiveDashState.KEY_YOUTUBE_PLAYING, false)
+                    .remove(LiveDashState.KEY_YOUTUBE_POSITION)
+                    .remove(LiveDashState.KEY_YOUTUBE_DURATION)
+                    .remove(LiveDashState.KEY_YOUTUBE_POSITION_UPDATED)
+                    .remove(LiveDashState.KEY_YOUTUBE_PLAYBACK_SPEED)
+                    .apply();
+            return;
+        }
+        MediaMetadata metadata = controller.getMetadata();
+        PlaybackState playback = controller.getPlaybackState();
+        editor.putString(
+                        LiveDashState.KEY_YOUTUBE_TITLE,
+                        metadata.getString(MediaMetadata.METADATA_KEY_TITLE)
+                )
+                .putString(
+                        LiveDashState.KEY_YOUTUBE_ARTIST,
+                        metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                )
+                .putBoolean(
+                        LiveDashState.KEY_YOUTUBE_PLAYING,
+                        playback != null && playback.getState() == PlaybackState.STATE_PLAYING
+                )
+                .putLong(
+                        LiveDashState.KEY_YOUTUBE_POSITION,
+                        playback == null ? 0L : Math.max(0L, playback.getPosition())
+                )
+                .putLong(
+                        LiveDashState.KEY_YOUTUBE_DURATION,
+                        Math.max(0L, metadata.getLong(MediaMetadata.METADATA_KEY_DURATION))
+                )
+                .putLong(
+                        LiveDashState.KEY_YOUTUBE_POSITION_UPDATED,
+                        playback == null ? 0L : playback.getLastPositionUpdateTime()
+                )
+                .putFloat(
+                        LiveDashState.KEY_YOUTUBE_PLAYBACK_SPEED,
+                        playback == null ? 1.0f : playback.getPlaybackSpeed()
+                )
+                .apply();
+    }
+
     public static boolean adjustVolume(Context context, int steps) {
         AudioManager audio = context.getSystemService(AudioManager.class);
         if (audio == null || audio.isVolumeFixed() || steps == 0) return false;
@@ -245,6 +328,7 @@ public final class MusicListener extends NotificationListenerService {
 
     private void clear(boolean allowed) {
         activeController = null;
+        youtubeController = null;
         SharedPreferences.Editor editor = getSharedPreferences("music_state", MODE_PRIVATE).edit()
                 .putBoolean(LiveDashState.KEY_ALLOWED, allowed)
                 .putBoolean(LiveDashState.KEY_PLAYING, false)
@@ -255,6 +339,13 @@ public final class MusicListener extends NotificationListenerService {
                 .remove("duration")
                 .remove("since");
         editor.remove("speed");
+        editor.remove(LiveDashState.KEY_YOUTUBE_TITLE)
+                .remove(LiveDashState.KEY_YOUTUBE_ARTIST)
+                .putBoolean(LiveDashState.KEY_YOUTUBE_PLAYING, false)
+                .remove(LiveDashState.KEY_YOUTUBE_POSITION)
+                .remove(LiveDashState.KEY_YOUTUBE_DURATION)
+                .remove(LiveDashState.KEY_YOUTUBE_POSITION_UPDATED)
+                .remove(LiveDashState.KEY_YOUTUBE_PLAYBACK_SPEED);
         editor.apply();
     }
 }

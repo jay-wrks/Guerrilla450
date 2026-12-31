@@ -1,6 +1,8 @@
 package com.siva.reautoshare.platform
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -12,9 +14,36 @@ import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sin
 
+data class PhoneBatterySnapshot(val percent: Int, val low: Boolean)
+
 /** Two-tone device test based on the original platform/TestSound.java. */
 class DeviceTestSound(context: Context) {
-    private val audio = context.applicationContext.getSystemService(AudioManager::class.java)
+    private val appContext = context.applicationContext
+    private val audio = appContext.getSystemService(AudioManager::class.java)
+
+    fun phoneBattery(): PhoneBatterySnapshot? {
+        val intent = appContext.registerReceiver(
+            null,
+            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+        ) ?: return null
+        val level = intent.getIntExtra("level", -1)
+        val scale = intent.getIntExtra("scale", -1)
+        if (level < 0 || scale <= 0) return null
+        val percent = (level * 100) / scale
+        val plugged = intent.getIntExtra("plugged", 0) != 0
+        return PhoneBatterySnapshot(percent, !plugged && percent <= 20)
+    }
+
+    fun volumeLevel(): Float? {
+        val manager = audio ?: return null
+        if (manager.isVolumeFixed) return null
+        val minimum = manager.getStreamMinVolume(AudioManager.STREAM_MUSIC)
+        val maximum = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (maximum <= minimum) return null
+        return (
+            manager.getStreamVolume(AudioManager.STREAM_MUSIC) - minimum
+            ).toFloat() / (maximum - minimum)
+    }
 
     fun play(): Boolean {
         return try {

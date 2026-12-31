@@ -47,6 +47,8 @@ data class LiveRideSnapshot(
     val speedMetersPerSecond: Float,
     val distanceMeters: Double,
     val lastFixMillis: Long,
+    val trail: List<LiveTrailPoint> = emptyList(),
+    val startMillis: Long = 0L,
 )
 
 /**
@@ -286,6 +288,8 @@ class RideRecorder private constructor(context: Context) {
 
     private class RecordingEngine(private val startMillis: Long) {
         private val elsewhere = ArrayList<RecordedFix>()
+        private val trail = ArrayList<LiveTrailPoint>()
+        private var lastTrailDistance = 0.0
         private var last: RecordedFix? = null
         private var lastSpeed = 0.0f
         private var speed = 0.0f
@@ -300,6 +304,7 @@ class RideRecorder private constructor(context: Context) {
                 lastSpeed = fix.speed ?: 0.0f
                 speed = movingSpeed(lastSpeed)
                 stats = stats.copy(endMillis = fix.timeMillis)
+                keep(fix)
                 return true
             }
             val elapsed = fix.timeMillis - previous.timeMillis
@@ -314,6 +319,11 @@ class RideRecorder private constructor(context: Context) {
                 lastSpeed = fix.speed ?: 0.0f
                 speed = movingSpeed(lastSpeed)
                 stats = stats.copy(endMillis = fix.timeMillis)
+                if (stats.distanceMeters == 0.0) {
+                    trail.clear()
+                    lastTrailDistance = 0.0
+                }
+                keep(fix)
                 return true
             }
             elsewhere.clear()
@@ -337,6 +347,11 @@ class RideRecorder private constructor(context: Context) {
             )
             last = fix
             lastSpeed = currentSpeed
+            if (moving &&
+                (trail.isEmpty() || stats.distanceMeters - lastTrailDistance >= 8.0)
+            ) {
+                keep(fix)
+            }
             return true
         }
 
@@ -351,7 +366,14 @@ class RideRecorder private constructor(context: Context) {
             speedMetersPerSecond = speed,
             distanceMeters = stats.distanceMeters,
             lastFixMillis = last?.timeMillis ?: 0L,
+            trail = trail.toList(),
+            startMillis = stats.startMillis,
         )
+
+        private fun keep(fix: RecordedFix) {
+            trail += LiveTrailPoint(fix.latitude, fix.longitude)
+            lastTrailDistance = stats.distanceMeters
+        }
 
         private fun movingSpeed(speed: Float): Float = if (speed >= 1.2f) speed else 0.0f
 

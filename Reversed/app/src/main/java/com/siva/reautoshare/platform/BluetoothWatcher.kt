@@ -223,6 +223,12 @@ class BluetoothWatcher(
         }
     }
 
+    fun refresh(): List<ObservedBluetoothDevice> {
+        val snapshot = links()
+        notifyChanged()
+        return snapshot
+    }
+
     private fun connected(profile: Int): Set<String> {
         val proxy = proxies[profile] ?: return emptySet()
         return try {
