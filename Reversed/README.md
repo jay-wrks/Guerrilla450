@@ -23,7 +23,7 @@ adb shell am start -n com.siva.reautoshare/.MainActivity
 The build used for this reconstruction was:
 
 ```text
-./gradlew --no-daemon assembleDebug
+./gradlew --no-daemon test assembleDebug
 BUILD SUCCESSFUL
 ```
 

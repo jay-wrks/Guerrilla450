@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
+import android.content.pm.ServiceInfo;
 import android.util.Log;
 
 import com.siva.reautoshare.MainActivity;
@@ -64,8 +65,16 @@ public final class RideService extends Service {
             );
             manager.createNotificationChannel(channel);
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                    NOTIFICATION_ID,
+                    notification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            );
+        } else {
+            startForeground(NOTIFICATION_ID, notification());
+        }
         running = true;
-        startForeground(NOTIFICATION_ID, notification());
         RideRecorder.Companion.get(this).resumeIfActive();
     }
 

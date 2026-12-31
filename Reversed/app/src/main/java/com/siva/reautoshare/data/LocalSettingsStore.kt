@@ -14,6 +14,11 @@ class LocalSettingsStore(context: Context) {
 
     fun autoConnect(): Boolean = preferences.getBoolean(KEY_AUTO_CONNECT, true)
 
+    fun stopAfterMinutes(): Int {
+        val value = preferences.getInt(KEY_STOP_AFTER, DEFAULT_STOP_AFTER)
+        return value.takeIf { it in STOP_AFTER_CHOICES } ?: DEFAULT_STOP_AFTER
+    }
+
     fun bikeName(): String = preferences.getString(KEY_BIKE, "No motorcycle selected")
         ?: "No motorcycle selected"
 
@@ -28,6 +33,11 @@ class LocalSettingsStore(context: Context) {
 
     fun setRecordWithDash(value: Boolean) {
         preferences.edit().putBoolean(KEY_RECORD_WITH_DASH, value).apply()
+    }
+
+    fun setStopAfterMinutes(value: Int) {
+        require(value in STOP_AFTER_CHOICES) { "Unsupported dash stop delay: $value" }
+        preferences.edit().putInt(KEY_STOP_AFTER, value).apply()
     }
 
     fun setAutoConnect(value: Boolean) {
@@ -45,5 +55,8 @@ class LocalSettingsStore(context: Context) {
         const val KEY_RECORD_WITH_DASH = "record_with_dash"
         const val KEY_AUTO_CONNECT = "auto_connect"
         const val KEY_BIKE = "bike_name"
+        const val KEY_STOP_AFTER = "stop_after_minutes"
+        const val DEFAULT_STOP_AFTER = 10
+        val STOP_AFTER_CHOICES = setOf(10, 30, 60, 120)
     }
 }

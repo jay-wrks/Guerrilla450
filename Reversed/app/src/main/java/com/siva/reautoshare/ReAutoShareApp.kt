@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.AlertDialog
@@ -46,7 +48,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -82,6 +86,9 @@ import com.siva.reautoshare.ride.RideRecorder
 import com.siva.reautoshare.ride.RideStopResult
 import com.siva.reautoshare.ride.RideTrackPoint
 import com.siva.reautoshare.ride.LiveRideSnapshot
+import com.siva.reautoshare.ride.DashRideAction
+import com.siva.reautoshare.ride.DashRidePolicy
+import com.siva.reautoshare.ride.GpxRoute
 import com.siva.reautoshare.ride.formatRideDistance
 import com.siva.reautoshare.ride.formatRideDuration
 import com.siva.reautoshare.ride.formatRideSpeed
@@ -112,8 +119,12 @@ private val motorcycles = listOf("Himalayan 450", "Guerrilla 450", "Bear 650")
 fun ReAutoShareApp(
     activity: Activity,
     externalMessage: String?,
+    importedRoute: GpxRoute?,
+    selectedRouteWayIndex: Int?,
     onMessage: (String) -> Unit,
     onImportGpx: (Uri) -> Unit,
+    onSelectRouteForRide: (Int?) -> Unit,
+    onClearImportedRoute: () -> Unit,
 ) {
     var firstOpen by rememberSaveable {
         mutableStateOf(
@@ -124,6 +135,7 @@ fun ReAutoShareApp(
     var bike by rememberSaveable { mutableIntStateOf(0) }
     var planOpen by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    val planUnits = remember { LocalSettingsStore(activity) }.units()
     var nearbyAllowed by remember { mutableStateOf(nearbyDevicesAllowed(context)) }
     var locationAllowed by remember { mutableStateOf(locationPermissionGranted(context)) }
     var bluetoothRevision by remember { mutableIntStateOf(0) }
@@ -201,18 +213,29 @@ fun ReAutoShareApp(
             } else if (planOpen) {
                 PlanScreen(
                     externalMessage = externalMessage,
+                    importedRoute = importedRoute,
+                    selectedRouteWayIndex = selectedRouteWayIndex,
+                    units = planUnits,
                     onBack = { planOpen = false },
                     onImportGpx = {
                         pickGpx.launch(arrayOf("application/gpx+xml", "application/gpx",
                             "application/x-gpx+xml", "application/octet-stream", "text/xml"))
                     },
+                    onSelectRoute = { wayIndex ->
+                        onSelectRouteForRide(wayIndex)
+                        if (wayIndex != null) planOpen = false
+                    },
+                    onClearRoute = onClearImportedRoute,
                     onMessage = onMessage,
                 )
             } else {
                 MainNavigation(
                     externalMessage = externalMessage,
+                    importedRoute = importedRoute,
+                    selectedRouteWayIndex = selectedRouteWayIndex,
                     onMessage = onMessage,
                     onOpenPlan = { planOpen = true },
+                    onSelectRouteForRide = onSelectRouteForRide,
                     nearbyAllowed = nearbyAllowed,
                     onAllowNearby = {
                         if (Build.VERSION.SDK_INT >= 31) {
@@ -289,8 +312,11 @@ private fun FirstOpenScreen(
 @Composable
 private fun MainNavigation(
     externalMessage: String?,
+    importedRoute: GpxRoute?,
+    selectedRouteWayIndex: Int?,
     onMessage: (String) -> Unit,
     onOpenPlan: () -> Unit,
+    onSelectRouteForRide: (Int?) -> Unit,
     nearbyAllowed: Boolean,
     onAllowNearby: () -> Unit,
     onBluetoothSettings: () -> Unit,
@@ -324,6 +350,7 @@ private fun MainNavigation(
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
     val settingsStore = remember { LocalSettingsStore(context) }
+    val dashRidePolicy = remember { DashRidePolicy() }
     val deviceNotice = remember { DeviceNoticeNotifier(context) }
     bikeConnectionController.autoReconnect = settingsStore.autoConnect()
     var activeRide by rememberSaveable { mutableStateOf(rideRecorder.isActive()) }
@@ -375,7 +402,11 @@ private fun MainNavigation(
     }
     LaunchedEffect(rideRecorder) {
         if (rideRecorder.resumeIfActive()) {
+            RideService.start(context)
             activeRide = true
+        } else if (rideRecorder.isActive()) {
+            activeRide = true
+            onMessage("The saved ride is paused; allow location and resume it")
         }
     }
     DisposableEffect(liveDashGps, locationAllowed) {
@@ -425,6 +456,58 @@ private fun MainNavigation(
                 DashProtocolPhase.PICTURE_PARTIAL,
                 DashProtocolPhase.PICTURE_CONFIRMED,
             )
+            when (
+                dashRidePolicy.update(
+                    phase = dashProtocolState.phase,
+                    recordWithDash = settingsStore.recordWithDash(),
+                    dashStartedRide = rideRecorder.startedByDash(),
+                    nowMillis = System.nanoTime() / 1_000_000L,
+                    stopAfterMinutes = settingsStore.stopAfterMinutes(),
+                    patient = settingsStore.autoConnect(),
+                )
+            ) {
+                DashRideAction.NONE -> Unit
+                DashRideAction.START -> {
+                    when {
+                        !locationAllowed ->
+                            onMessage("Precise location is needed for automatic ride recording")
+                        !gpsIsOn(context) ->
+                            onMessage("Turn on your phone's location first")
+                        else -> {
+                            val wasActive = rideRecorder.isActive()
+                            if (rideRecorder.start(automaticForDash = true)) {
+                                if (!wasActive && rideRecorder.startedByDash()) {
+                                    RideService.start(context)
+                                    activeRide = true
+                                    onMessage("Ride started")
+                                }
+                            } else {
+                                onMessage("The ride couldn't start")
+                            }
+                        }
+                    }
+                }
+                DashRideAction.STOP -> {
+                    val stopResult = rideRecorder.stopDashRide()
+                    if (stopResult != RideStopResult.NOT_RUNNING) {
+                        if (!rideRecorder.isActive()) {
+                            RideService.stop(context)
+                            activeRide = false
+                            historyVersion++
+                            onMessage(
+                                when (stopResult) {
+                                    RideStopResult.TOO_SHORT -> "Ride too short to save"
+                                    RideStopResult.FAILED -> "The ride couldn't be saved"
+                                    else -> "Ride ended"
+                                },
+                            )
+                        } else {
+                            activeRide = true
+                            onMessage("The saved ride is paused; allow location and resume it")
+                        }
+                    }
+                }
+            }
             if (dashIsLive && !dashProtocolWasLive) {
                 bikeConnectionController.markDashLive()
             }
@@ -575,20 +658,28 @@ private fun MainNavigation(
                 0 -> RideScreen(
                     active = activeRide,
                     liveRide = liveRide,
+                    units = units,
+                    selectedRouteWay = importedRoute?.ways?.getOrNull(selectedRouteWayIndex ?: -1),
+                    onClearRoute = { onSelectRouteForRide(null) },
                     hasLastRide = rides.isNotEmpty(),
                     onStart = startRide,
                     onStop = {
                         val result = rideRecorder.stop()
-                        RideService.stop(context)
-                        activeRide = false
-                        historyVersion++
-                        onMessage(
-                            when (result) {
-                                RideStopResult.TOO_SHORT -> "Ride too short to save"
-                                RideStopResult.FAILED -> "The ride couldn't be saved"
-                                else -> "Ride ended"
-                            },
-                        )
+                        if (!rideRecorder.isActive()) {
+                            RideService.stop(context)
+                            activeRide = false
+                            historyVersion++
+                            onMessage(
+                                when (result) {
+                                    RideStopResult.TOO_SHORT -> "Ride too short to save"
+                                    RideStopResult.FAILED -> "The ride couldn't be saved"
+                                    else -> "Ride ended"
+                                },
+                            )
+                        } else {
+                            activeRide = true
+                            onMessage("The ride couldn't stop; allow location and try again")
+                        }
                     },
                     onOpenPlan = onOpenPlan,
                     onMessage = onMessage,
@@ -785,6 +876,9 @@ private fun MainNavigation(
 private fun RideScreen(
     active: Boolean,
     liveRide: LiveRideSnapshot,
+    units: String,
+    selectedRouteWay: GpxRoute.Way?,
+    onClearRoute: () -> Unit,
     hasLastRide: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
@@ -794,23 +888,52 @@ private fun RideScreen(
 ) {
     ScreenList {
         BrandCard()
-        if (active) {
-            ActionCard("This ride", "Recording") {
-                onMessage("Ride recording is active")
-            }
-            MetricCard(
-                "DISTANCE",
-                "${formatRideDistance(liveRide.distanceMeters, "km")} km",
-                Modifier.fillMaxWidth(),
-            )
+        if (selectedRouteWay != null) {
+            Text("Selected GPX way", style = MaterialTheme.typography.titleMedium)
             Text(
-                "${formatRideSpeed(liveRide.speedMetersPerSecond, "km")} km/h",
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center,
+                "${selectedRouteWay.name} · " +
+                    "${formatRideDistance(selectedRouteWay.lengthMeters, units)} $units",
                 color = Color(0xFF9CA4B7),
             )
-            OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) {
-                Text("End ride")
+            RoutePreview(selectedRouteWay.points)
+            Text(
+                "Road matching and dash turn-by-turn need the original route service, which isn't configured here.",
+                color = Color(0xFF9CA4B7),
+            )
+            OutlinedButton(onClick = onClearRoute, modifier = Modifier.fillMaxWidth()) {
+                Text("Clear selected route")
+            }
+        }
+        if (active) {
+            if (liveRide.recordingSession) {
+                ActionCard("This ride", "Recording") {
+                    onMessage("Ride recording is active")
+                }
+                MetricCard(
+                    "DISTANCE",
+                    "${formatRideDistance(liveRide.distanceMeters, units)} $units",
+                    Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "${formatRideSpeed(liveRide.speedMetersPerSecond, units)} " +
+                        if (units == "mi") "mph" else "km/h",
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                    color = Color(0xFF9CA4B7),
+                )
+                OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) {
+                    Text("End ride")
+                }
+            } else {
+                ActionCard(
+                    "Ride paused",
+                    "The saved ride is kept on this phone. Location must be available to resume.",
+                ) {
+                    onMessage("Resume the ride when location is available")
+                }
+                OutlinedButton(onClick = onStart, modifier = Modifier.fillMaxWidth()) {
+                    Text("Resume ride")
+                }
             }
         } else {
             ActionCard(
@@ -876,13 +999,18 @@ private fun greeting(): String {
 @Composable
 private fun PlanScreen(
     externalMessage: String?,
+    importedRoute: GpxRoute?,
+    selectedRouteWayIndex: Int?,
+    units: String,
     onBack: () -> Unit,
     onImportGpx: () -> Unit,
+    onSelectRoute: (Int?) -> Unit,
+    onClearRoute: () -> Unit,
     onMessage: (String) -> Unit,
 ) {
     var destination by rememberSaveable { mutableStateOf("") }
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -918,6 +1046,117 @@ private fun PlanScreen(
         if (externalMessage != null) {
             Text(externalMessage, color = MaterialTheme.colorScheme.primary)
         }
+        if (importedRoute != null) {
+            Text("From a GPX file", style = MaterialTheme.typography.titleMedium)
+            Text(importedRoute.name, color = MaterialTheme.colorScheme.primary)
+            if (importedRoute.ways.isEmpty()) {
+                Text("This GPX file has places but no route line.")
+            } else {
+                importedRoute.ways.forEachIndexed { index, way ->
+                    Text(way.name, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "${formatRideDistance(way.lengthMeters, units)} $units · " +
+                            "${way.points.size} points",
+                        color = Color(0xFF9CA4B7),
+                    )
+                    RoutePreview(way.points)
+                    OutlinedButton(
+                        onClick = { onSelectRoute(index) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (selectedRouteWayIndex == index) {
+                                "Selected for this ride"
+                            } else {
+                                "Use this way for the ride"
+                            },
+                        )
+                    }
+                }
+                Text(
+                    "Road matching and dash turn-by-turn need the original route service, which isn't configured here.",
+                    color = Color(0xFF9CA4B7),
+                )
+            }
+            importedRoute.places.take(30).forEach { place ->
+                Text(
+                    "${place.name} · " +
+                        "%.5f, %.5f".format(
+                            java.util.Locale.ROOT,
+                            place.point.latitude,
+                            place.point.longitude,
+                        ),
+                    color = Color(0xFF9CA4B7),
+                )
+            }
+            OutlinedButton(onClick = onClearRoute, modifier = Modifier.fillMaxWidth()) {
+                Text("Clear imported GPX")
+            }
+            if (selectedRouteWayIndex != null && importedRoute.ways.isNotEmpty()) {
+                TextButton(onClick = { onSelectRoute(null) }) {
+                    Text("Clear route selection")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutePreview(points: List<GpxRoute.Point>) {
+    Canvas(Modifier.fillMaxWidth().height(116.dp)) {
+        if (points.isEmpty()) return@Canvas
+        val centerLatitude = points.map { it.latitude }.average()
+        val longitudeScale = kotlin.math.cos(Math.toRadians(centerLatitude))
+            .toFloat()
+            .coerceAtLeast(0.01f)
+        val xs = points.map { it.longitude.toFloat() * longitudeScale }
+        val minX = xs.minOrNull() ?: return@Canvas
+        val maxX = xs.maxOrNull() ?: return@Canvas
+        val minLatitude = points.minOf { it.latitude.toFloat() }
+        val maxLatitude = points.maxOf { it.latitude.toFloat() }
+        val rangeX = (maxX - minX).coerceAtLeast(0.000001f)
+        val rangeY = (maxLatitude - minLatitude).coerceAtLeast(0.000001f)
+        val padding = 12.dp.toPx()
+        val scale = minOf(
+            (size.width - padding * 2) / rangeX,
+            (size.height - padding * 2) / rangeY,
+        )
+        val left = (size.width - rangeX * scale) / 2
+        val top = (size.height - rangeY * scale) / 2
+        val path = Path()
+        points.forEachIndexed { index, point ->
+            val x = left + (xs[index] - minX) * scale
+            val y = top + (maxLatitude - point.latitude.toFloat()) * scale
+            if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(
+            path,
+            Color(0x6655D5E8),
+            style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round),
+        )
+        drawPath(
+            path,
+            Color(0xFF55D5E8),
+            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
+        )
+        val first = points.first()
+        val last = points.last()
+        drawCircle(
+            Color(0xFF55D5E8),
+            radius = 5.dp.toPx(),
+            center = androidx.compose.ui.geometry.Offset(
+                left + (xs.first() - minX) * scale,
+                top + (maxLatitude - first.latitude.toFloat()) * scale,
+            ),
+        )
+        drawCircle(
+            Color(0xFF75E0B3),
+            radius = 5.dp.toPx(),
+            center = androidx.compose.ui.geometry.Offset(
+                left + (xs.last() - minX) * scale,
+                top + (maxLatitude - last.latitude.toFloat()) * scale,
+            ),
+        )
     }
 }
 
@@ -1799,6 +2038,9 @@ private fun SettingsScreen(settingsStore: LocalSettingsStore, onMessage: (String
     var calmMotion by rememberSaveable { mutableStateOf(settingsStore.calmMotion()) }
     var recordWithDash by rememberSaveable { mutableStateOf(settingsStore.recordWithDash()) }
     var autoConnect by rememberSaveable { mutableStateOf(settingsStore.autoConnect()) }
+    var stopAfterMinutes by rememberSaveable {
+        mutableIntStateOf(settingsStore.stopAfterMinutes())
+    }
     ScreenList {
         SettingCard("Motorcycle", settingsStore.bikeName())
         SettingCard("Units", if (units == "km") "Kilometres (km/h)" else "Miles (mph)") {
@@ -1812,6 +2054,16 @@ private fun SettingsScreen(settingsStore: LocalSettingsStore, onMessage: (String
         ) {
             recordWithDash = !recordWithDash
             settingsStore.setRecordWithDash(recordWithDash)
+        }
+        SettingCard(
+            "End automatic rides after",
+            if (stopAfterMinutes == 60) "1 hour while the dash is waiting"
+            else if (stopAfterMinutes == 120) "2 hours while the dash is waiting"
+            else "$stopAfterMinutes min while the dash is waiting",
+        ) {
+            val choices = listOf(10, 30, 60, 120)
+            stopAfterMinutes = choices[(choices.indexOf(stopAfterMinutes) + 1) % choices.size]
+            settingsStore.setStopAfterMinutes(stopAfterMinutes)
         }
         ToggleCard(
             title = "Calm motion",

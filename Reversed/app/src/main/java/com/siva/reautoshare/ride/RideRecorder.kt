@@ -49,6 +49,7 @@ data class LiveRideSnapshot(
     val lastFixMillis: Long,
     val trail: List<LiveTrailPoint> = emptyList(),
     val startMillis: Long = 0L,
+    val recordingSession: Boolean = false,
 )
 
 /**
@@ -69,9 +70,17 @@ class RideRecorder private constructor(context: Context) {
         val writer: TrackWriter,
         val listener: LocationListener,
         val thread: HandlerThread,
+        val gate: FixGate,
     )
 
+    private class FixGate {
+        @Volatile
+        var accepting = true
+    }
+
     fun isActive(): Boolean = preferences.getBoolean(KEY_ACTIVE, false)
+
+    fun startedByDash(): Boolean = preferences.getBoolean(KEY_STARTED_BY_DASH, false)
 
     fun activeSince(): Long = preferences.getLong(KEY_ID, 0L)
 
@@ -83,37 +92,19 @@ class RideRecorder private constructor(context: Context) {
         current.engine.snapshot()
     }
 
-    fun start(): Boolean = synchronized(lock) {
+    fun start(automaticForDash: Boolean = false): Boolean = synchronized(lock) {
         if (session != null) return true
         if (!hasFineLocation() || !isGpsOn()) return false
         if (isActive()) return resumeLocked()
         val id = System.currentTimeMillis()
-        val track = history.trackFile(id)
-        return try {
-            val thread = HandlerThread("gps").also { it.start() }
-            val writer = TrackWriter(track, append = false)
-            val engine = RecordingEngine(id)
-            val listener = locationListener(engine, writer)
-            locations.requestLocationUpdates(
-                LocationManager.GPS_PROVIDER,
-                1000L,
-                0.0f,
-                listener,
-                thread.looper,
-            )
-            session = Session(id, engine, writer, listener, thread)
-            preferences.edit()
-                .putBoolean(KEY_ACTIVE, true)
-                .putLong(KEY_ID, id)
-                .apply()
-            true
-        } catch (_: SecurityException) {
-            false
-        } catch (_: IOException) {
-            false
-        } catch (_: RuntimeException) {
-            false
-        }
+        val current = openSession(id, RecordingEngine(id), append = false) ?: return false
+        session = current
+        preferences.edit()
+            .putBoolean(KEY_ACTIVE, true)
+            .putBoolean(KEY_STARTED_BY_DASH, automaticForDash)
+            .putLong(KEY_ID, id)
+            .apply()
+        true
     }
 
     fun resumeIfActive(): Boolean = synchronized(lock) {
@@ -123,24 +114,40 @@ class RideRecorder private constructor(context: Context) {
         resumeLocked()
     }
 
-    fun stop(): RideStopResult = synchronized(lock) {
-        val current = session ?: return if (isActive()) {
-            preferences.edit().putBoolean(KEY_ACTIVE, false).apply()
-            RideStopResult.FAILED
-        } else {
-            RideStopResult.NOT_RUNNING
-        }
+    fun stop(): RideStopResult = synchronized(lock) { stopLocked() }
+
+    fun stopDashRide(): RideStopResult = synchronized(lock) {
+        if (!startedByDash()) return RideStopResult.NOT_RUNNING
+        stopLocked()
+    }
+
+    private fun stopLocked(): RideStopResult {
+        val current = session ?: return if (isActive()) RideStopResult.FAILED
+        else RideStopResult.NOT_RUNNING
         session = null
+        current.gate.accepting = false
         try {
             locations.removeUpdates(current.listener)
-        } catch (_: SecurityException) {
-            // The recording is still finalized from the fixes already written.
+        } catch (exception: SecurityException) {
+            Log.w("RideRecorder", "GPS updates could not be removed", exception)
         }
         current.thread.quitSafely()
         val stats = current.engine.finish(System.currentTimeMillis())
-        val closeResult = runCatching { current.writer.close() }
-        preferences.edit().putBoolean(KEY_ACTIVE, false).apply()
-        if (closeResult.isFailure) return RideStopResult.FAILED
+        val closed = try {
+            current.writer.close()
+            true
+        } catch (exception: IOException) {
+            Log.w("RideRecorder", "The ride track couldn't be closed", exception)
+            false
+        } catch (exception: RuntimeException) {
+            Log.w("RideRecorder", "The ride track couldn't be closed", exception)
+            false
+        }
+        preferences.edit()
+            .putBoolean(KEY_ACTIVE, false)
+            .putBoolean(KEY_STARTED_BY_DASH, false)
+            .apply()
+        if (!closed) return RideStopResult.FAILED
         return try {
             if (history.finish(current.id, stats)) {
                 RideStopResult.SAVED
@@ -156,7 +163,6 @@ class RideRecorder private constructor(context: Context) {
     private fun resumeLocked(): Boolean {
         val id = activeSince()
         if (id <= 0L) return false
-        val track = history.trackFile(id)
         return try {
             val engine = RecordingEngine(id)
             history.trackPoints(id).forEach { point ->
@@ -171,9 +177,26 @@ class RideRecorder private constructor(context: Context) {
                     ),
                 )
             }
-            val thread = HandlerThread("gps").also { it.start() }
-            val writer = TrackWriter(track, append = true)
-            val listener = locationListener(engine, writer)
+            session = openSession(id, engine, append = true) ?: return false
+            true
+        } catch (exception: IOException) {
+            Log.w("RideRecorder", "The active ride couldn't be restored", exception)
+            false
+        } catch (exception: RuntimeException) {
+            Log.w("RideRecorder", "The active ride couldn't be restored", exception)
+            false
+        }
+    }
+
+    private fun openSession(id: Long, engine: RecordingEngine, append: Boolean): Session? {
+        var thread: HandlerThread? = null
+        var writer: TrackWriter? = null
+        var listener: LocationListener? = null
+        val gate = FixGate()
+        try {
+            thread = HandlerThread("gps").also { it.start() }
+            writer = TrackWriter(history.trackFile(id), append)
+            listener = locationListener(engine, writer, gate)
             locations.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER,
                 1000L,
@@ -181,22 +204,44 @@ class RideRecorder private constructor(context: Context) {
                 listener,
                 thread.looper,
             )
-            session = Session(id, engine, writer, listener, thread)
-            true
-        } catch (_: SecurityException) {
-            false
-        } catch (_: IOException) {
-            false
-        } catch (_: RuntimeException) {
-            false
+            return Session(id, engine, writer, listener, thread, gate)
+        } catch (exception: SecurityException) {
+            Log.w("RideRecorder", "Location access was lost while starting the ride", exception)
+        } catch (exception: IOException) {
+            Log.w("RideRecorder", "The ride track couldn't be opened", exception)
+        } catch (exception: RuntimeException) {
+            Log.w("RideRecorder", "The GPS recorder couldn't start", exception)
         }
+        gate.accepting = false
+        if (listener != null) {
+            try {
+                locations.removeUpdates(listener)
+            } catch (exception: SecurityException) {
+                Log.w("RideRecorder", "Failed GPS updates could not be removed", exception)
+            }
+        }
+        if (writer != null) {
+            try {
+                writer.close()
+            } catch (exception: IOException) {
+                Log.w("RideRecorder", "The failed ride track couldn't be closed", exception)
+            } catch (exception: RuntimeException) {
+                Log.w("RideRecorder", "The failed ride track couldn't be closed", exception)
+            }
+        }
+        if (thread?.isAlive == true) {
+            thread.quitSafely()
+        }
+        return null
     }
 
     private fun locationListener(
         engine: RecordingEngine,
         writer: TrackWriter,
+        gate: FixGate,
     ): LocationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
+            if (!gate.accepting) return
             val fix = RecordedFix.from(location)
             if (engine.add(fix)) {
                 try {
@@ -227,6 +272,7 @@ class RideRecorder private constructor(context: Context) {
             8192,
         )
         private var waiting = 0
+        private var closed = false
 
         init {
             if (!append) {
@@ -234,7 +280,10 @@ class RideRecorder private constructor(context: Context) {
             }
         }
 
+        @Synchronized
+        @Throws(IOException::class)
         fun add(fix: RecordedFix) {
+            if (closed) throw IOException("The ride track is already closed")
             val speed = fix.speed?.let { String.format(Locale.ROOT, "%.2f", it) } ?: ""
             val altitude = fix.altitude?.let { String.format(Locale.ROOT, "%.1f", it) } ?: ""
             output.append(
@@ -256,8 +305,13 @@ class RideRecorder private constructor(context: Context) {
             }
         }
 
+        @Synchronized
+        @Throws(IOException::class)
         override fun close() {
-            output.close()
+            if (!closed) {
+                closed = true
+                output.close()
+            }
         }
     }
 
@@ -368,6 +422,7 @@ class RideRecorder private constructor(context: Context) {
             lastFixMillis = last?.timeMillis ?: 0L,
             trail = trail.toList(),
             startMillis = stats.startMillis,
+            recordingSession = true,
         )
 
         private fun keep(fix: RecordedFix) {
@@ -393,6 +448,7 @@ class RideRecorder private constructor(context: Context) {
     companion object {
         private const val KEY_ACTIVE = "active"
         private const val KEY_ID = "ride_id"
+        private const val KEY_STARTED_BY_DASH = "started_by_dash"
 
         @Volatile
         private var instance: RideRecorder? = null

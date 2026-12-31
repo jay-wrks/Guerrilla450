@@ -33,6 +33,13 @@
   tile names and actions: start/end recording state, group-ride entry,
   rain/plan entry, route import selection, phone/GPS/battery status, and
   last-ride state.
+- Added bounded (25 MB), validated local GPX persistence and restoration,
+  selected-way persistence, and route previews in Plan/Ride. This is not
+  route following: `RainWatch.followWay` depends on the unavailable verified
+  route service, so no road matching or turn-by-turn guidance is claimed.
+- Restored saved ride recording when location is available, exposed a paused
+  state when it is not, and connected dash-owned recording to protocol state
+  and the recovered configurable stop-after delay.
 - Added local Settings persistence for the recovered units, calm-motion,
   automatic recording, automatic connection, and motorcycle choices.
 - Added Compose Dash states based on the recovered `Your dash`, connection,
