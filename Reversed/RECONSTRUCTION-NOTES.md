@@ -246,11 +246,13 @@ sample ride, route, cost, server response, or fallback state was invented.
     UDP port 5000. `PictureStream.java` and `PictureStreamKt.java` establish
     Annex-B unit preparation, sequence/source/timestamp headers, 1380-byte
     fragmentation, and full-frame marking. `DashProtocolClient.kt` now exposes
-    this transport for an already encoded stream.
+    this transport for an already encoded stream, retaining the packet stream
+    sequence/source/clock across the dash session.
 - **Smali verified:** `DashTalk.hear` acknowledges full-picture field 6/9
     value 85 with field 6/17 value 85, and partial-picture field 6/4 value 85
     with field 6/18 value 85. The recreation handles those acknowledgements
-    and exposes `PICTURE_PARTIAL`/`PICTURE_CONFIRMED` states.
+    on the non-sign-in fields and exposes `PICTURE_PARTIAL`/
+    `PICTURE_CONFIRMED` states.
 
 The current ride implementation is **Partial**: Android-delivered GPS fixes
 can now produce original-format track and summary files, and cost/GPX actions

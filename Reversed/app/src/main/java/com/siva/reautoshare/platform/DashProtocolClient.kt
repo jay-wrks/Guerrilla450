@@ -65,6 +65,7 @@ class DashProtocolClient(context: Context) {
     private var wifiName: String? = null
     private var sockets = emptyList<DatagramSocket>()
     private var pictureSocket: DatagramSocket? = null
+    private var pictureStream: PictureStreamPacketizer? = null
     private var closed = true
     private var counter = 0
     private var modulus: BigInteger? = null
@@ -98,6 +99,7 @@ class DashProtocolClient(context: Context) {
             talk.broadcast = true
             sockets = listOf(talk, report)
             pictureSocket = picture
+            pictureStream = PictureStreamPacketizer()
             this.network = network
             this.wifiName = wifiName
             closed = false
@@ -140,7 +142,7 @@ class DashProtocolClient(context: Context) {
             val socket = pictureSocket ?: return false
             val target = networkInfo(network)?.dash ?: return false
             return try {
-                PictureStreamPacketizer().packets(encoded, timestampMillis, full).forEach {
+                pictureStream!!.packets(encoded, timestampMillis).forEach {
                     socket.send(DatagramPacket(it, it.size, target, PICTURE_PORT))
                 }
                 state = DashProtocolSnapshot(
@@ -244,36 +246,37 @@ class DashProtocolClient(context: Context) {
         synchronized(lock) {
             answered = true
             fields.forEach { field ->
-                if (field.group != 7) return@forEach
-                when (field.item) {
-                    0 -> modulus = BigInteger(1, field.value)
-                    3 -> exponent = BigInteger(1, field.value)
-                    1 -> {
-                        if (field.value.firstOrNull()?.toInt()?.and(0xff) == 1) {
-                            state = DashProtocolSnapshot(
-                                DashProtocolPhase.SIGNED_IN,
-                                "Dash protocol signed in",
-                                signedIn = true,
-                            )
-                            synchronized(signal) { signal.notifyAll() }
-                            executor.execute { openDash() }
-                        } else {
-                            refusals++
-                            modulus = null
-                            exponent = null
-                            replied = false
-                            state = if (refusals > 5) {
-                                DashProtocolSnapshot(
-                                    DashProtocolPhase.REFUSED,
-                                    "The dash refused the sign-in",
+                if (field.group == 7) {
+                    when (field.item) {
+                        0 -> modulus = BigInteger(1, field.value)
+                        3 -> exponent = BigInteger(1, field.value)
+                        1 -> {
+                            if (field.value.firstOrNull()?.toInt()?.and(0xff) == 1) {
+                                state = DashProtocolSnapshot(
+                                    DashProtocolPhase.SIGNED_IN,
+                                    "Dash protocol signed in",
+                                    signedIn = true,
                                 )
+                                synchronized(signal) { signal.notifyAll() }
+                                executor.execute { openDash() }
                             } else {
-                                DashProtocolSnapshot(
-                                    DashProtocolPhase.REFUSED,
-                                    "The dash refused the sign-in ($refusals)",
-                                )
+                                refusals++
+                                modulus = null
+                                exponent = null
+                                replied = false
+                                state = if (refusals > 5) {
+                                    DashProtocolSnapshot(
+                                        DashProtocolPhase.REFUSED,
+                                        "The dash refused the sign-in",
+                                    )
+                                } else {
+                                    DashProtocolSnapshot(
+                                        DashProtocolPhase.REFUSED,
+                                        "The dash refused the sign-in ($refusals)",
+                                    )
+                                }
+                                synchronized(signal) { signal.notifyAll() }
                             }
-                            synchronized(signal) { signal.notifyAll() }
                         }
                     }
                 }
@@ -527,6 +530,7 @@ class DashProtocolClient(context: Context) {
         modulus = null
         exponent = null
         replied = false
+        pictureStream = null
         answered = false
         direct = false
         refusals = 0
@@ -655,11 +659,11 @@ class DashProtocolClient(context: Context) {
         private var sequenceSettings: ByteArray? = null
         private var pictureSettings: ByteArray? = null
 
-        fun packets(stream: ByteArray, timestampMillis: Long, full: Boolean): List<ByteArray> {
+        fun packets(stream: ByteArray, timestampMillis: Long): List<ByteArray> {
             val prepared = splitUnits(stream).mapNotNull(::prepare)
             val clock = (timestampMillis * 90L + clockStart).toInt()
             return prepared.flatMapIndexed { index, unit ->
-                packetize(unit, index == prepared.lastIndex && full, clock)
+                packetize(unit, index == prepared.lastIndex, clock)
             }
         }
 
