@@ -34,6 +34,9 @@ enum class DashProtocolPhase {
     SIGNED_IN,
     OPENING,
     PICTURE_OPEN,
+    PICTURE_PENDING,
+    PICTURE_PARTIAL,
+    PICTURE_CONFIRMED,
     REFUSED,
     TIMEOUT,
     DISCONNECTED,
@@ -61,6 +64,7 @@ class DashProtocolClient(context: Context) {
     private var network: Network? = null
     private var wifiName: String? = null
     private var sockets = emptyList<DatagramSocket>()
+    private var pictureSocket: DatagramSocket? = null
     private var closed = true
     private var counter = 0
     private var modulus: BigInteger? = null
@@ -90,8 +94,10 @@ class DashProtocolClient(context: Context) {
         return try {
             val talk = open(network, 2000)
             val report = open(network, 2002)
+            val picture = open(network, null)
             talk.broadcast = true
             sockets = listOf(talk, report)
+            pictureSocket = picture
             this.network = network
             this.wifiName = wifiName
             closed = false
@@ -124,6 +130,34 @@ class DashProtocolClient(context: Context) {
         state = DashProtocolSnapshot()
         executor.shutdownNow()
     }
+
+    /**
+     * Sends an already encoded Annex-B H.264 stream using the original
+     * PictureStream packet format to UDP port 5000.
+     */
+    fun sendPicture(encoded: ByteArray, timestampMillis: Long, full: Boolean): Boolean =
+        synchronized(lock) {
+            val socket = pictureSocket ?: return false
+            val target = networkInfo(network)?.dash ?: return false
+            return try {
+                PictureStreamPacketizer().packets(encoded, timestampMillis, full).forEach {
+                    socket.send(DatagramPacket(it, it.size, target, PICTURE_PORT))
+                }
+                state = DashProtocolSnapshot(
+                    DashProtocolPhase.PICTURE_PENDING,
+                    "Picture packets sent; waiting for dash confirmation",
+                    signedIn = true,
+                )
+                true
+            } catch (_: IOException) {
+                state = DashProtocolSnapshot(
+                    DashProtocolPhase.FAILED,
+                    "Picture packets could not be sent",
+                    signedIn = true,
+                )
+                false
+            }
+        }
 
     private fun greet(talk: DatagramSocket, address: NetworkInfo) {
         for (attempt in 0 until GREETING_ATTEMPTS) {
@@ -242,6 +276,33 @@ class DashProtocolClient(context: Context) {
                             synchronized(signal) { signal.notifyAll() }
                         }
                     }
+                }
+                if (field.group == 6 && field.item == 9 &&
+                    field.value.firstOrNull()?.toInt()?.and(0xff) == 85
+                ) {
+                    sendPhrase(
+                        sockets.firstOrNull() ?: return@forEach,
+                        networkInfo(network) ?: return@forEach,
+                        listOf(DashField(6, 17, byteArrayOf(85.toByte()))),
+                    )
+                    state = DashProtocolSnapshot(
+                        DashProtocolPhase.PICTURE_CONFIRMED,
+                        "The dash confirmed the full picture",
+                        signedIn = true,
+                    )
+                } else if (field.group == 6 && field.item == 4 &&
+                    field.value.firstOrNull()?.toInt()?.and(0xff) == 85
+                ) {
+                    sendPhrase(
+                        sockets.firstOrNull() ?: return@forEach,
+                        networkInfo(network) ?: return@forEach,
+                        listOf(DashField(6, 18, byteArrayOf(85.toByte()))),
+                    )
+                    state = DashProtocolSnapshot(
+                        DashProtocolPhase.PICTURE_PARTIAL,
+                        "The dash confirmed a partial picture",
+                        signedIn = true,
+                    )
                 }
             }
             if (!replied && modulus != null && exponent != null) {
@@ -432,11 +493,11 @@ class DashProtocolClient(context: Context) {
         return cipher.doFinal(wifiName.toByteArray(Charsets.UTF_8) + random)
     }
 
-    private fun open(network: Network, port: Int): DatagramSocket =
+    private fun open(network: Network, port: Int?): DatagramSocket =
         DatagramSocket(null).also { socket ->
             network.bindSocket(socket)
             socket.reuseAddress = true
-            socket.bind(InetSocketAddress(port))
+            socket.bind(port?.let(::InetSocketAddress) ?: InetSocketAddress(0))
         }
 
     private fun send(socket: DatagramSocket, target: InetAddress, bytes: ByteArray): Boolean {
@@ -459,6 +520,8 @@ class DashProtocolClient(context: Context) {
         closed = true
         sockets.forEach(DatagramSocket::close)
         sockets = emptyList()
+        pictureSocket?.close()
+        pictureSocket = null
         network = null
         wifiName = null
         modulus = null
@@ -580,7 +643,123 @@ class DashProtocolClient(context: Context) {
 
     private companion object {
         const val TALK_PORT = 2000
+        const val PICTURE_PORT = 5000
         const val GREETING_ATTEMPTS = 4
         const val GREETING_TIMEOUT_MS = 5_000L
+    }
+
+    private class PictureStreamPacketizer {
+        private var sequence = SecureRandom().nextInt(65536)
+        private val source = SecureRandom().nextInt()
+        private val clockStart = SecureRandom().nextInt()
+        private var sequenceSettings: ByteArray? = null
+        private var pictureSettings: ByteArray? = null
+
+        fun packets(stream: ByteArray, timestampMillis: Long, full: Boolean): List<ByteArray> {
+            val prepared = splitUnits(stream).mapNotNull(::prepare)
+            val clock = (timestampMillis * 90L + clockStart).toInt()
+            return prepared.flatMapIndexed { index, unit ->
+                packetize(unit, index == prepared.lastIndex && full, clock)
+            }
+        }
+
+        private fun prepare(unit: ByteArray): ByteArray? {
+            return when (unitType(unit)) {
+                1 -> unit
+                5 -> {
+                    val sequenceData = sequenceSettings ?: return null
+                    val pictureData = pictureSettings ?: return null
+                    byteArrayOf(0, 0, 0, 1) + sequenceData +
+                        byteArrayOf(0, 0, 0, 1) + pictureData +
+                        byteArrayOf(0, 0, 0, 1) + unit
+                }
+                7 -> {
+                    sequenceSettings = asPlainBaseline(unit)
+                    null
+                }
+                8 -> {
+                    pictureSettings = unit
+                    null
+                }
+                else -> null
+            }
+        }
+
+        private fun packetize(unit: ByteArray, full: Boolean, clock: Int): List<ByteArray> {
+            if (unit.size <= 1380) return listOf(packet(unit, full, clock))
+            val first = ((unit[0].toInt() and 0xe0) or 28).toByte()
+            val chunks = (unit.size + 1377) / 1378
+            return (0 until chunks).map { index ->
+                val start = index * 1378
+                val end = minOf(start + 1378, unit.size)
+                val header = byteArrayOf(
+                    first,
+                    (
+                        (if (index == 0) 128 else 0) or
+                            unitType(unit) or
+                            (if (index == chunks - 1) 64 else 0)
+                        ).toByte(),
+                )
+                packet(header + unit.copyOfRange(start, end), full && index == chunks - 1, clock)
+            }
+        }
+
+        private fun packet(payload: ByteArray, full: Boolean, clock: Int): ByteArray {
+            val output = ByteArray(payload.size + 12)
+            output[0] = 0x80.toByte()
+            output[1] = (0x60 or if (full) 0x80 else 0).toByte()
+            output[2] = (sequence ushr 8).toByte()
+            output[3] = sequence.toByte()
+            putInt(output, 4, clock)
+            putInt(output, 8, source)
+            payload.copyInto(output, 12)
+            sequence = (sequence + 1) and 0xffff
+            return output
+        }
+
+        private fun splitUnits(stream: ByteArray): List<ByteArray> {
+            val units = ArrayList<ByteArray>()
+            var start = -1
+            var index = 0
+            while (index + 2 < stream.size) {
+                if (stream[index] == 0.toByte() &&
+                    stream[index + 1] == 0.toByte() &&
+                    stream[index + 2] == 1.toByte()
+                ) {
+                    var unitStart = index
+                    if (index > 0 && stream[index - 1] == 0.toByte()) unitStart--
+                    if (start >= 0 && start < unitStart) {
+                        units += stream.copyOfRange(start, unitStart)
+                    }
+                    start = index + 3
+                    index += 3
+                } else {
+                    index++
+                }
+            }
+            if (start >= 0 && start < stream.size) {
+                units += stream.copyOfRange(start, stream.size)
+            }
+            return units
+        }
+
+        private fun asPlainBaseline(unit: ByteArray): ByteArray =
+            if (unit.size > 3 && unit[1] == 66.toByte()) {
+                unit.copyOf().also {
+                    it[2] = 0
+                    it[3] = 41
+                }
+            } else {
+                unit
+            }
+
+        private fun unitType(unit: ByteArray): Int = unit.firstOrNull()?.toInt()?.and(31) ?: 0
+
+        private fun putInt(output: ByteArray, offset: Int, value: Int) {
+            output[offset] = (value ushr 24).toByte()
+            output[offset + 1] = (value ushr 16).toByte()
+            output[offset + 2] = (value ushr 8).toByte()
+            output[offset + 3] = value.toByte()
+        }
     }
 }

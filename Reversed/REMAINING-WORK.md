@@ -353,10 +353,11 @@ Concrete blockers:
   JADX-failed; its Smali depends on `WifiJoiner`, `BikeNetwork`, `DashPorts`,
   `Encoded`, bike Wi-Fi credentials, and the dash protocol state machine.
   The current project has no verified bike credentials or protocol owner.
-- The implemented protocol stops after the recovered opening sequence, before
-  picture transfer/confirmation, command transport, and the full
-  `DashLink.keepConnected` state owner. Those remaining methods are
-  JADX-failed or depend on additional dash-state owners not yet ported.
+- The implemented protocol now includes the recovered port-5000 packetizer
+  and full/partial picture acknowledgement fields, but no encoded picture
+  source is connected yet. Picture rendering/confirmation lifecycle, command
+  transport, and the full `DashLink.keepConnected` state owner remain
+  JADX-failed or dependent on additional dash-state owners.
 - The Wi-Fi password uses the original AndroidKeyStore-backed format; locked
   saved-bike reconnect remains unavailable only when the sealed password
   cannot be opened.

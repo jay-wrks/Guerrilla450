@@ -802,6 +802,12 @@ private fun DashScreen(
             protocol.message ?: "The dash did not answer"
         protocol.phase == DashProtocolPhase.PICTURE_OPEN ->
             protocol.message ?: "Dash opening sent"
+        protocol.phase == DashProtocolPhase.PICTURE_PENDING ->
+            protocol.message ?: "Picture pending"
+        protocol.phase == DashProtocolPhase.PICTURE_PARTIAL ->
+            protocol.message ?: "The dash confirmed part of the picture"
+        protocol.phase == DashProtocolPhase.PICTURE_CONFIRMED ->
+            protocol.message ?: "The dash confirmed the picture"
         protocol.phase == DashProtocolPhase.OPENING ->
             protocol.message ?: "Opening the dash"
         protocol.phase == DashProtocolPhase.SIGNED_IN ->

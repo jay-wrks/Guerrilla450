@@ -242,6 +242,15 @@ sample ride, route, cost, server response, or fallback state was invented.
     recovered 40/60/100/500 ms delays. The recreation sends that bounded
     opening sequence and reports `PICTURE_OPEN`; it does not claim that the
     picture itself was transferred or confirmed.
+- **Direct source:** `DashPorts.sendPicture` sends encoded packets to dash
+    UDP port 5000. `PictureStream.java` and `PictureStreamKt.java` establish
+    Annex-B unit preparation, sequence/source/timestamp headers, 1380-byte
+    fragmentation, and full-frame marking. `DashProtocolClient.kt` now exposes
+    this transport for an already encoded stream.
+- **Smali verified:** `DashTalk.hear` acknowledges full-picture field 6/9
+    value 85 with field 6/17 value 85, and partial-picture field 6/4 value 85
+    with field 6/18 value 85. The recreation handles those acknowledgements
+    and exposes `PICTURE_PARTIAL`/`PICTURE_CONFIRMED` states.
 
 The current ride implementation is **Partial**: Android-delivered GPS fixes
 can now produce original-format track and summary files, and cost/GPX actions
@@ -295,11 +304,12 @@ ShareSheet generation, and route-service road enrichment remain unavailable.
 
 This live dashboard batch is **Partial**: GPS speed/state and song metadata
 are connected in source, but no Android device was available to validate
-them. The Wi-Fi and sign-in handshake phase is implemented but unverified on
-hardware. Dash greeting/opening/picture rendering, command transport,
-protocol retry state, and post-sign-in reconnect behavior remain blocked by
-the larger failed `DashLink.keepConnected`/`DashTalk` state machine. Saved
-bike passwords now use the original AndroidKeyStore AES/GCM alias and format;
+them. The Wi-Fi, sign-in, opening, and picture transport phases are
+implemented but unverified on hardware. An encoded picture source, complete
+picture rendering/confirmation lifecycle, command transport, protocol retry
+state, and post-sign-in reconnect behavior remain blocked by the larger
+failed `DashLink.keepConnected`/`DashTalk` state machine. Saved bike
+passwords now use the original AndroidKeyStore AES/GCM alias and format;
 automatic reconnect still stops safely when the sealed password cannot be
 opened.
 
