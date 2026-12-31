@@ -1,7 +1,10 @@
 package com.siva.reautoshare.platform
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -46,15 +49,20 @@ class BikeConnectionController(context: Context) {
     private val connectivity = appContext.getSystemService(ConnectivityManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private val preferences = appContext.getSharedPreferences("bike_connection", Context.MODE_PRIVATE)
+    private val passwords = BikePasswordStore(appContext)
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var network: Network? = null
+    private var scanReceiver: BroadcastReceiver? = null
+    private var scanTimeout: Runnable? = null
 
     @Volatile
     private var current = BikeConnectionSnapshot()
 
     fun snapshot(): BikeConnectionSnapshot = current
 
-    fun scan(): List<NearbyBikeWifi> {
+    fun currentNetwork(): Network? = network
+
+    fun scan(onResults: (List<NearbyBikeWifi>) -> Unit = {}): List<NearbyBikeWifi> {
         if (!hasLocationPermission()) {
             current = BikeConnectionSnapshot(
                 BikeConnectionPhase.FAILED,
@@ -62,29 +70,46 @@ class BikeConnectionController(context: Context) {
             )
             return emptyList()
         }
-        current = BikeConnectionSnapshot(BikeConnectionPhase.SCANNING)
-        runCatching { wifi.startScan() }
-        return runCatching {
-            wifi.scanResults
-                .filter { it.SSID.startsWith("RE_", ignoreCase = true) }
-                .distinctBy { "${it.SSID}\u0000${it.BSSID}" }
-                .sortedByDescending { it.level }
-                .map {
-                    NearbyBikeWifi(
-                        name = it.SSID,
-                        radio = it.BSSID,
-                        signalDbm = it.level,
-                        locked = it.capabilities.contains("WEP") ||
-                            it.capabilities.contains("WPA"),
-                    )
-                }
-        }.getOrElse {
+        unregisterScanReceiver()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != WifiManager.SCAN_RESULTS_AVAILABLE_ACTION) return
+                val results = readBikeResults()
+                unregisterScanReceiver()
+                current = BikeConnectionSnapshot(
+                    BikeConnectionPhase.SCANNING,
+                    message = if (results.isEmpty()) {
+                        "No RE_ Wi-Fi was found"
+                    } else {
+                        null
+                    },
+                )
+                onResults(results)
+            }
+        }
+        scanReceiver = receiver
+        ContextCompat.registerReceiver(
+            appContext,
+            receiver,
+            IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        scanTimeout = Runnable {
+            unregisterScanReceiver()
             current = BikeConnectionSnapshot(
                 BikeConnectionPhase.FAILED,
+                message = "Android did not return Wi-Fi scan results",
+            )
+        }.also { main.postDelayed(it, 10_000L) }
+        current = BikeConnectionSnapshot(BikeConnectionPhase.SCANNING)
+        val started = runCatching { wifi.startScan() }.getOrDefault(false)
+        if (!started) {
+            current = BikeConnectionSnapshot(
+                BikeConnectionPhase.SCANNING,
                 message = "Android skipped the Wi-Fi scan",
             )
-            emptyList()
         }
+        return readBikeResults()
     }
 
     fun connect(bike: NearbyBikeWifi, password: String): Boolean {
@@ -93,6 +118,14 @@ class BikeConnectionController(context: Context) {
                 BikeConnectionPhase.FAILED,
                 bike.name,
                 "This Android version cannot request the bike's Wi-Fi",
+            )
+            return false
+        }
+        if (bike.locked && password.length !in 8..63) {
+            current = BikeConnectionSnapshot(
+                BikeConnectionPhase.FAILED,
+                bike.name,
+                "The bike's password must be 8 to 63 characters",
             )
             return false
         }
@@ -147,7 +180,17 @@ class BikeConnectionController(context: Context) {
             preferences.edit()
                 .putString(KEY_NAME, bike.name)
                 .putString(KEY_RADIO, bike.radio)
+                .putBoolean(KEY_LOCKED, bike.locked)
                 .apply()
+            if (!passwords.save(password)) {
+                disconnect()
+                current = BikeConnectionSnapshot(
+                    BikeConnectionPhase.FAILED,
+                    bike.name,
+                    "The bike connected, but its password could not be secured",
+                )
+                return false
+            }
             true
         } catch (_: IllegalArgumentException) {
             current = BikeConnectionSnapshot(
@@ -169,8 +212,17 @@ class BikeConnectionController(context: Context) {
     fun reconnectSaved(): Boolean {
         val name = preferences.getString(KEY_NAME, null) ?: return false
         val radio = preferences.getString(KEY_RADIO, "") ?: ""
-        val password = ""
-        return connect(NearbyBikeWifi(name, radio, -1, password.isNotEmpty()), password)
+        val locked = preferences.getBoolean(KEY_LOCKED, false)
+        val password = passwords.load()
+        if (locked && password == null) {
+            current = BikeConnectionSnapshot(
+                BikeConnectionPhase.FAILED,
+                name,
+                "Enter your bike Wi-Fi password again",
+            )
+            return false
+        }
+        return connect(NearbyBikeWifi(name, radio, -1, locked), password.orEmpty())
     }
 
     fun disconnect() {
@@ -182,6 +234,36 @@ class BikeConnectionController(context: Context) {
         current = BikeConnectionSnapshot()
     }
 
+    fun close() {
+        disconnect()
+        unregisterScanReceiver()
+    }
+
+    private fun readBikeResults(): List<NearbyBikeWifi> = runCatching {
+        wifi.scanResults
+            .filter { it.SSID.startsWith("RE_", ignoreCase = true) }
+            .distinctBy { "${it.SSID}\u0000${it.BSSID}" }
+            .sortedByDescending { it.level }
+            .map {
+                NearbyBikeWifi(
+                    name = it.SSID,
+                    radio = it.BSSID,
+                    signalDbm = it.level,
+                    locked = it.capabilities.contains("WEP") ||
+                        it.capabilities.contains("WPA"),
+                )
+            }
+    }.getOrDefault(emptyList())
+
+    private fun unregisterScanReceiver() {
+        scanTimeout?.let(main::removeCallbacks)
+        scanTimeout = null
+        scanReceiver?.let {
+            runCatching { appContext.unregisterReceiver(it) }
+        }
+        scanReceiver = null
+    }
+
     private fun hasLocationPermission(): Boolean =
         ContextCompat.checkSelfPermission(
             appContext,
@@ -191,5 +273,6 @@ class BikeConnectionController(context: Context) {
     private companion object {
         const val KEY_NAME = "wifi_name"
         const val KEY_RADIO = "radio"
+        const val KEY_LOCKED = "locked"
     }
 }

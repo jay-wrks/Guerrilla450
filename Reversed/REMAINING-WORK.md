@@ -328,6 +328,17 @@ Implemented in this continuation:
   requests Android's `WifiNetworkSpecifier`, and reports joining, joined,
   lost, and unavailable states. The joined state deliberately stops before
   dash-protocol success.
+- Added
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/platform/BikePasswordStore.kt`
+  using the original `bike-wifi` AndroidKeyStore AES/GCM alias, IV prefix,
+  and Base64 format. Protected saved bikes refuse automatic reconnect when
+  the sealed password cannot be opened.
+- Added
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/platform/DashProtocolClient.kt`.
+  It binds UDP sockets to the joined Android network, uses ports 2000/2002,
+  alternates the original broadcast/direct greeting targets, encodes the
+  original `K1G` packet framing, performs RSA sign-in sealing, and reports
+  protocol success only after field 7 item 1 accepts it.
 - Replaced the active `MusicListener` placeholder with a media-session
   notification-listener bridge. It persists real active-session app/title/
   artist/playing metadata, and the Dash screen displays it or opens the
@@ -339,6 +350,11 @@ Concrete blockers:
   JADX-failed; its Smali depends on `WifiJoiner`, `BikeNetwork`, `DashPorts`,
   `Encoded`, bike Wi-Fi credentials, and the dash protocol state machine.
   The current project has no verified bike credentials or protocol owner.
+- The implemented handshake stops before the original `DashTalk` greeting,
+  opening, picture confirmation, command transport, and full retry state
+  machine. Those methods are JADX-failed or depend on additional
+  `DashPhrases`, `DashMessage` field handling, `DashPorts`, and dash-state
+  owners not yet ported.
 - The Wi-Fi password is used for the active request but is not persisted;
   the original encrypted settings store is not implemented, so locked-bike
   auto-reconnect after process death remains unavailable.

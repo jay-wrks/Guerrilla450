@@ -55,6 +55,9 @@ import com.siva.reautoshare.data.LocalSettingsStore
 import com.siva.reautoshare.platform.BluetoothWatcher
 import com.siva.reautoshare.platform.BikeConnectionController
 import com.siva.reautoshare.platform.BikeConnectionSnapshot
+import com.siva.reautoshare.platform.DashProtocolClient
+import com.siva.reautoshare.platform.DashProtocolPhase
+import com.siva.reautoshare.platform.DashProtocolSnapshot
 import com.siva.reautoshare.platform.NearbyBikeWifi
 import com.siva.reautoshare.platform.DeviceChoiceState
 import com.siva.reautoshare.platform.DeviceRepository
@@ -271,6 +274,7 @@ private fun MainNavigation(
     val rideRecorder = remember { RideRecorder.get(context) }
     val liveDashState = remember { LiveDashState(context) }
     val bikeConnectionController = remember { BikeConnectionController(context) }
+    val dashProtocol = remember { DashProtocolClient(context) }
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
     val settingsStore = remember { LocalSettingsStore(context) }
@@ -280,6 +284,7 @@ private fun MainNavigation(
     var liveRide by remember { mutableStateOf(rideRecorder.snapshot()) }
     var dashConnection by remember { mutableStateOf(liveDashState.connection()) }
     var bikeConnection by remember { mutableStateOf(bikeConnectionController.snapshot()) }
+    var dashProtocolState by remember { mutableStateOf(dashProtocol.snapshot()) }
     var nearbyBikes by remember { mutableStateOf(emptyList<NearbyBikeWifi>()) }
     var music by remember { mutableStateOf(liveDashState.music()) }
     var deviceSnapshots by remember { mutableStateOf(deviceRepository.snapshots()) }
@@ -330,12 +335,27 @@ private fun MainNavigation(
             liveRide = rideRecorder.snapshot()
             dashConnection = liveDashState.connection()
             bikeConnection = bikeConnectionController.snapshot()
+            val network = bikeConnectionController.currentNetwork()
+            if (network != null &&
+                bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED
+            ) {
+                dashProtocol.start(network, bikeConnection.wifiName.orEmpty())
+            } else {
+                dashProtocol.stop()
+            }
+            dashProtocolState = dashProtocol.snapshot()
             music = liveDashState.music()
             delay(500L)
         }
     }
     LaunchedEffect(bikeConnectionController) {
         bikeConnectionController.reconnectSaved()
+    }
+    DisposableEffect(bikeConnectionController) {
+        onDispose {
+            dashProtocol.stop()
+            bikeConnectionController.close()
+        }
     }
     LaunchedEffect(bluetoothWatcher, activeRide) {
         while (isActive) {
@@ -435,6 +455,7 @@ private fun MainNavigation(
                 1 -> DashScreen(
                     connection = dashConnection,
                     bikeConnection = bikeConnection,
+                    protocol = dashProtocolState,
                     nearbyBikes = nearbyBikes,
                     liveRide = liveRide,
                     music = music,
@@ -442,7 +463,9 @@ private fun MainNavigation(
                     onMessage = onMessage,
                     onOpenPlan = onOpenPlan,
                     onOpenMusicAccess = { openMusicAccess(context, onMessage) },
-                    onScanBikes = { nearbyBikes = bikeConnectionController.scan() },
+                    onScanBikes = {
+                        nearbyBikes = bikeConnectionController.scan { nearbyBikes = it }
+                    },
                     onConnectBike = { bike, password ->
                         bikeConnectionController.connect(bike, password)
                     },
@@ -755,6 +778,7 @@ private fun PlanScreen(
 private fun DashScreen(
     connection: DashConnectionSnapshot,
     bikeConnection: BikeConnectionSnapshot,
+    protocol: DashProtocolSnapshot,
     nearbyBikes: List<NearbyBikeWifi>,
     liveRide: LiveRideSnapshot,
     music: MusicSnapshot,
@@ -770,8 +794,11 @@ private fun DashScreen(
     var selectedBike by rememberSaveable { mutableStateOf<NearbyBikeWifi?>(null) }
     var password by rememberSaveable { mutableStateOf("") }
     val connectionText = when {
+        protocol.phase == DashProtocolPhase.FAILED ->
+            protocol.message ?: "Dash protocol failed"
+        protocol.phase == DashProtocolPhase.SIGNED_IN -> "Dash protocol signed in"
         bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED ->
-            "Bike Wi-Fi joined; dash protocol is not connected"
+            "Bike Wi-Fi joined; waiting for dash protocol"
         bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.CONNECTING ->
             "Joining the bike's Wi-Fi"
         bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.LOST ->
@@ -791,7 +818,11 @@ private fun DashScreen(
     }
     ScreenList {
         ActionCard("Your dash", connectionText) {
-            if (bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED) {
+            if (protocol.phase == DashProtocolPhase.SIGNED_IN) {
+                onMessage("Dash protocol signed in")
+            } else if (bikeConnection.phase ==
+                com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED
+            ) {
                 onMessage("Bike Wi-Fi is joined, but the dash protocol is not connected")
             } else if (connection.bikeWifiDetected) {
                 setupOpen = true

@@ -255,6 +255,13 @@ ShareSheet generation, and route-service road enrichment remain unavailable.
   `WifiNetworkSpecifier`, and expose connecting/joined/lost/failed states.
   A joined Android network is still reported as Wi-Fi-only until `DashLink`
   confirms the protocol.
+- **Smali/source verified:** `DashPorts.java` and `DashTalk.smali` establish
+  UDP sockets on local ports 2000/2002, picture port 5000, network-bound
+  sockets, alternating broadcast/direct greeting targets, and the
+  `DashMessage`/`SignIn` handshake. `DashProtocolClient.kt` now implements
+  that bounded phase: exact `K1G` framing, field length/count encoding,
+  broadcast/direct ask-for-key retries, RSA/PKCS1 sealing of the Wi-Fi name
+  plus random bytes, and field 7/1 acceptance detection.
 - **Direct source evidence:** original `dash/DashLink.java`,
   `platform/WifiJoiner.java`, `platform/Bike.java`, and
   `ui/screens/ConnectionKt.java` establish that the real dash path joins the
@@ -275,10 +282,13 @@ ShareSheet generation, and route-service road enrichment remain unavailable.
 
 This live dashboard batch is **Partial**: GPS speed/state and song metadata
 are connected in source, but no Android device was available to validate
-them. Bike protocol connection, dash commands, and reconnect/disconnect
-protocol states remain blocked by the missing verified `DashLink` protocol
-owner and hardware credentials. Saved bike passwords are not persisted by
-the recreation because the original encrypted settings store is absent.
+them. The Wi-Fi and sign-in handshake phase is implemented but unverified on
+hardware. Dash greeting/opening/picture rendering, command transport,
+protocol retry state, and post-sign-in reconnect behavior remain blocked by
+the larger failed `DashLink.keepConnected`/`DashTalk` state machine. Saved
+bike passwords now use the original AndroidKeyStore AES/GCM alias and format;
+automatic reconnect still stops safely when the sealed password cannot be
+opened.
 
 ## Incomplete or not testable
 
