@@ -137,12 +137,21 @@ class DashProtocolClient(context: Context) {
      * Sends an already encoded Annex-B H.264 stream using the original
      * PictureStream packet format to UDP port 5000.
      */
-    fun sendPicture(encoded: ByteArray, timestampMillis: Long, full: Boolean): Boolean =
+    fun sendPicture(encoded: ByteArray, timestampMillis: Long): Boolean =
         synchronized(lock) {
             val socket = pictureSocket ?: return false
             val target = networkInfo(network)?.dash ?: return false
             return try {
-                pictureStream!!.packets(encoded, timestampMillis).forEach {
+                val packets = pictureStream!!.packets(encoded, timestampMillis)
+                if (packets.isEmpty()) {
+                    state = DashProtocolSnapshot(
+                        DashProtocolPhase.FAILED,
+                        "The encoded picture contained no sendable packets",
+                        signedIn = true,
+                    )
+                    return false
+                }
+                packets.forEach {
                     socket.send(DatagramPacket(it, it.size, target, PICTURE_PORT))
                 }
                 state = DashProtocolSnapshot(
@@ -689,12 +698,14 @@ class DashProtocolClient(context: Context) {
             }
         }
 
-        private fun packetize(unit: ByteArray, full: Boolean, clock: Int): List<ByteArray> {
-            if (unit.size <= 1380) return listOf(packet(unit, full, clock))
+        private fun packetize(unit: ByteArray, lastUnit: Boolean, clock: Int): List<ByteArray> {
+            if (unit.size <= 1380) return listOf(packet(unit, lastUnit, clock))
             val first = ((unit[0].toInt() and 0xe0) or 28).toByte()
-            val chunks = (unit.size + 1377) / 1378
+            val payloadSize = unit.size - 1
+            val chunks = (payloadSize + 1377) / 1378
             return (0 until chunks).map { index ->
-                val start = index * 1378
+                // FU-A replaces the original NAL header; payload starts at byte 1.
+                val start = 1 + index * 1378
                 val end = minOf(start + 1378, unit.size)
                 val header = byteArrayOf(
                     first,
@@ -704,7 +715,7 @@ class DashProtocolClient(context: Context) {
                             (if (index == chunks - 1) 64 else 0)
                         ).toByte(),
                 )
-                packet(header + unit.copyOfRange(start, end), full && index == chunks - 1, clock)
+                packet(header + unit.copyOfRange(start, end), lastUnit && index == chunks - 1, clock)
             }
         }
 

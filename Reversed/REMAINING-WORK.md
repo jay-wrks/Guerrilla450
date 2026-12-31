@@ -358,6 +358,10 @@ Concrete blockers:
   source is connected yet. Picture rendering/confirmation lifecycle, command
   transport, and the full `DashLink.keepConnected` state owner remain
   JADX-failed or dependent on additional dash-state owners.
+- `PictureEncoder.java` establishes a recoverable MediaCodec AVC producer
+  (526x300, callback `Encoded`), but its `PictureSource` is the original
+  DashPainter/Canvas owner, which is absent from the active recreation. No
+  fake image source was added.
 - The Wi-Fi password uses the original AndroidKeyStore-backed format; locked
   saved-bike reconnect remains unavailable only when the sealed password
   cannot be opened.

@@ -245,9 +245,11 @@ sample ride, route, cost, server response, or fallback state was invented.
 - **Direct source:** `DashPorts.sendPicture` sends encoded packets to dash
     UDP port 5000. `PictureStream.java` and `PictureStreamKt.java` establish
     Annex-B unit preparation, sequence/source/timestamp headers, 1380-byte
-    fragmentation, and full-frame marking. `DashProtocolClient.kt` now exposes
-    this transport for an already encoded stream, retaining the packet stream
-    sequence/source/clock across the dash session.
+    fragmentation, and full-frame marking. `DashProtocolClient.kt` now matches
+    the fragmented offset/count behavior (FU-A payload starts at source byte
+    1), retains sequence/source/clock/SPS/PPS state across the dash session,
+    removes the misleading `full` argument, and fails when no packets can be
+    produced.
 - **Smali verified:** `DashTalk.hear` acknowledges full-picture field 6/9
     value 85 with field 6/17 value 85, and partial-picture field 6/4 value 85
     with field 6/18 value 85. The recreation handles those acknowledgements
@@ -258,6 +260,12 @@ The current ride implementation is **Partial**: Android-delivered GPS fixes
 can now produce original-format track and summary files, and cost/GPX actions
 persist or share source-backed data. Optional phone health, full media
 ShareSheet generation, and route-service road enrichment remain unavailable.
+
+The original `platform/PictureEncoder.java` format is recoverable
+(MediaCodec AVC, 526x300, callback `Encoded` frames), but its `PictureSource`
+is an active `DashPainter`/Canvas owner that is not present in the current
+Compose recreation. No synthetic image producer was connected to the
+port-5000 transport.
 
 ## Active live dashboard path
 
