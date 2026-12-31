@@ -41,6 +41,14 @@ enum class RideStopResult {
     FAILED,
 }
 
+data class LiveRideSnapshot(
+    val active: Boolean,
+    val gps: Boolean,
+    val speedMetersPerSecond: Float,
+    val distanceMeters: Double,
+    val lastFixMillis: Long,
+)
+
 /**
  * GPS recorder based on the original Gps, RideRecorder, RideEngine and
  * TrackWriter contracts. It only writes locations delivered by Android.
@@ -64,6 +72,14 @@ class RideRecorder private constructor(context: Context) {
     fun isActive(): Boolean = preferences.getBoolean(KEY_ACTIVE, false)
 
     fun activeSince(): Long = preferences.getLong(KEY_ID, 0L)
+
+    fun snapshot(): LiveRideSnapshot = synchronized(lock) {
+        val current = session
+        if (current == null) {
+            return LiveRideSnapshot(isActive(), false, 0.0f, 0.0, 0L)
+        }
+        current.engine.snapshot()
+    }
 
     fun start(): Boolean = synchronized(lock) {
         if (session != null) return true
@@ -272,14 +288,17 @@ class RideRecorder private constructor(context: Context) {
         private val elsewhere = ArrayList<RecordedFix>()
         private var last: RecordedFix? = null
         private var lastSpeed = 0.0f
+        private var speed = 0.0f
         private var stats = RecordedRideStats(startMillis, startMillis, 0.0, 0L, 0.0f)
 
+        @Synchronized
         fun add(fix: RecordedFix): Boolean {
             if (fix.accuracyMeters > 35.0f || fix.timeMillis < stats.startMillis) return false
             val previous = last
             if (previous == null) {
                 last = fix
                 lastSpeed = fix.speed ?: 0.0f
+                speed = movingSpeed(lastSpeed)
                 stats = stats.copy(endMillis = fix.timeMillis)
                 return true
             }
@@ -293,6 +312,7 @@ class RideRecorder private constructor(context: Context) {
                 elsewhere.clear()
                 last = fix
                 lastSpeed = fix.speed ?: 0.0f
+                speed = movingSpeed(lastSpeed)
                 stats = stats.copy(endMillis = fix.timeMillis)
                 return true
             }
@@ -305,6 +325,7 @@ class RideRecorder private constructor(context: Context) {
                 currentSpeed >= 1.2f
             }
             val movementSpeed = movingSpeed(currentSpeed)
+            speed = movementSpeed
             stats = stats.copy(
                 endMillis = fix.timeMillis,
                 distanceMeters = stats.distanceMeters + if (moving) distance else 0.0,
@@ -319,8 +340,18 @@ class RideRecorder private constructor(context: Context) {
             return true
         }
 
+        @Synchronized
         fun finish(nowMillis: Long): RecordedRideStats =
             stats.copy(endMillis = max(stats.endMillis, nowMillis))
+
+        @Synchronized
+        fun snapshot(): LiveRideSnapshot = LiveRideSnapshot(
+            active = true,
+            gps = last != null,
+            speedMetersPerSecond = speed,
+            distanceMeters = stats.distanceMeters,
+            lastFixMillis = last?.timeMillis ?: 0L,
+        )
 
         private fun movingSpeed(speed: Float): Float = if (speed >= 1.2f) speed else 0.0f
 

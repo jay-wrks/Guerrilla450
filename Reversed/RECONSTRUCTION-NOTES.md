@@ -235,6 +235,44 @@ can now produce original-format track and summary files, and cost/GPX actions
 persist or share source-backed data. Optional phone health, full media
 ShareSheet generation, and route-service road enrichment remain unavailable.
 
+## Active live dashboard path
+
+- **Direct current-project trace:** `MainActivity.kt` calls
+  `setContent { ReAutoShareApp(...) }`; the active dashboard is the private
+  Compose `DashScreen` inside `ReAutoShareApp.kt`. `DashboardView.java` is not
+  instantiated and remains inactive legacy code.
+- **Implemented:** `RideRecorder.snapshot()` now exposes real active GPS,
+  speed, distance, and last-fix state to the Compose Ride/Dash screens.
+  The dashboard displays those values only after Android delivers valid GPS
+  fixes; no telemetry is synthesized.
+- **Implemented:** `LiveDashState` observes the actual current Wi-Fi SSID and
+  only recognizes the evidence-backed `RE_` bike-network naming pattern.
+  The UI reports bike Wi-Fi detection separately from protocol connection and
+  never claims the dash is connected without the protocol.
+- **Direct source evidence:** original `dash/DashLink.java`,
+  `platform/WifiJoiner.java`, `platform/Bike.java`, and
+  `ui/screens/ConnectionKt.java` establish that the real dash path joins the
+  bike Wi-Fi, discovers the radio, opens the dash protocol, and waits for
+  picture confirmation. `DashLink.keepConnected` is JADX-failed and its
+  Smali depends on the original `WifiJoiner`/`BikeNetwork`/`DashPorts`
+  protocol state, which is not present in the recreation.
+- **Implemented:** replaced the active `MusicListener.java` placeholder with
+  a notification-listener/media-session bridge. It observes active
+  `MediaController` sessions, selects a playing/metadata-bearing session,
+  persists app/title/artist/playing state, and exposes it through
+  `LiveDashState`.
+- **Direct source evidence:** original `platform/MusicWatcher.java`,
+  `platform/MusicListener.java`, and `platform/NowPlaying.java` establish
+  active-session selection, metadata fields, listener lifecycle, and the
+  notification-listener settings boundary. The Compose dashboard now opens
+  the same notification-listener settings path when access is unavailable.
+
+This live dashboard batch is **Partial**: GPS speed/state and song metadata
+are connected in source, but no Android device was available to validate
+them. Bike protocol connection, dash commands, reconnect/disconnect protocol
+states, and dashboard rendering over the bike link remain blocked by the
+missing verified `DashLink` protocol owner and hardware credentials.
+
 ## Incomplete or not testable
 
 - The detailed original Compose screen implementations and navigation graph,

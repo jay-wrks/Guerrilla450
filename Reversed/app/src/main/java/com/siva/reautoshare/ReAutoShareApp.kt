@@ -59,6 +59,10 @@ import com.siva.reautoshare.platform.DeviceSnapshot
 import com.siva.reautoshare.platform.DeviceNoticeEvent
 import com.siva.reautoshare.platform.DeviceNoticeNotifier
 import com.siva.reautoshare.platform.DeviceTestSound
+import com.siva.reautoshare.platform.DashConnectionSnapshot
+import com.siva.reautoshare.platform.LiveDashState
+import com.siva.reautoshare.platform.MusicListener
+import com.siva.reautoshare.platform.MusicSnapshot
 import com.siva.reautoshare.ride.RideCostRepository
 import com.siva.reautoshare.ride.RideHistoryRecord
 import com.siva.reautoshare.ride.RideHistoryRepository
@@ -66,6 +70,7 @@ import com.siva.reautoshare.ride.RideCostRecord
 import com.siva.reautoshare.ride.RideRecorder
 import com.siva.reautoshare.ride.RideStopResult
 import com.siva.reautoshare.ride.RideTrackPoint
+import com.siva.reautoshare.ride.LiveRideSnapshot
 import com.siva.reautoshare.ride.formatRideDistance
 import com.siva.reautoshare.ride.formatRideDuration
 import com.siva.reautoshare.ride.formatRideSpeed
@@ -261,12 +266,16 @@ private fun MainNavigation(
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val context = LocalContext.current
     val rideRecorder = remember { RideRecorder.get(context) }
+    val liveDashState = remember { LiveDashState(context) }
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
     val settingsStore = remember { LocalSettingsStore(context) }
     val testSound = remember { DeviceTestSound(context) }
     val deviceNotice = remember { DeviceNoticeNotifier(context) }
     var activeRide by rememberSaveable { mutableStateOf(rideRecorder.isActive()) }
+    var liveRide by remember { mutableStateOf(rideRecorder.snapshot()) }
+    var dashConnection by remember { mutableStateOf(liveDashState.connection()) }
+    var music by remember { mutableStateOf(liveDashState.music()) }
     var deviceSnapshots by remember { mutableStateOf(deviceRepository.snapshots()) }
     var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedRideId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -308,6 +317,14 @@ private fun MainNavigation(
     LaunchedEffect(rideRecorder) {
         if (rideRecorder.resumeIfActive()) {
             activeRide = true
+        }
+    }
+    LaunchedEffect(rideRecorder, activeRide) {
+        while (isActive) {
+            liveRide = rideRecorder.snapshot()
+            dashConnection = liveDashState.connection()
+            music = liveDashState.music()
+            delay(500L)
         }
     }
     LaunchedEffect(bluetoothWatcher, activeRide) {
@@ -385,6 +402,7 @@ private fun MainNavigation(
             when (tab) {
                 0 -> RideScreen(
                     active = activeRide,
+                    liveRide = liveRide,
                     hasLastRide = rides.isNotEmpty(),
                     onStart = startRide,
                     onStop = {
@@ -404,7 +422,15 @@ private fun MainNavigation(
                     onMessage = onMessage,
                     locationAllowed = locationAllowed,
                 )
-                1 -> DashScreen(onMessage, onOpenPlan)
+                1 -> DashScreen(
+                    connection = dashConnection,
+                    liveRide = liveRide,
+                    music = music,
+                    units = units,
+                    onMessage = onMessage,
+                    onOpenPlan = onOpenPlan,
+                    onOpenMusicAccess = { openMusicAccess(context, onMessage) },
+                )
                 2 -> if (selectedDevice == null) {
                     DevicesScreen(
                         nearbyAllowed = nearbyAllowed,
@@ -571,6 +597,7 @@ private fun MainNavigation(
 @Composable
 private fun RideScreen(
     active: Boolean,
+    liveRide: LiveRideSnapshot,
     hasLastRide: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
@@ -584,7 +611,17 @@ private fun RideScreen(
             ActionCard("This ride", "Recording") {
                 onMessage("Ride recording is active")
             }
-            MetricCard("DISTANCE", "0 km", Modifier.fillMaxWidth())
+            MetricCard(
+                "DISTANCE",
+                "${formatRideDistance(liveRide.distanceMeters, "km")} km",
+                Modifier.fillMaxWidth(),
+            )
+            Text(
+                "${formatRideSpeed(liveRide.speedMetersPerSecond, "km")} km/h",
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+                color = Color(0xFF9CA4B7),
+            )
             OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) {
                 Text("End ride")
             }
@@ -698,16 +735,55 @@ private fun PlanScreen(
 }
 
 @Composable
-private fun DashScreen(onMessage: (String) -> Unit, onOpenPlan: () -> Unit) {
+private fun DashScreen(
+    connection: DashConnectionSnapshot,
+    liveRide: LiveRideSnapshot,
+    music: MusicSnapshot,
+    units: String,
+    onMessage: (String) -> Unit,
+    onOpenPlan: () -> Unit,
+    onOpenMusicAccess: () -> Unit,
+) {
+    val connectionText = when {
+        connection.protocolReady -> "Connected"
+        connection.bikeWifiDetected -> "Bike Wi-Fi detected; dash protocol is not connected"
+        connection.wifiName != null -> "Connected to ${connection.wifiName}; not a bike dash"
+        else -> "Not connected"
+    }
+    val musicText = when {
+        !music.listenerAllowed -> "Allow notification access to read song metadata"
+        music.title != null && music.artist != null -> "${music.title} · ${music.artist}"
+        music.title != null -> music.title
+        else -> "No song metadata available"
+    }
     ScreenList {
-        ActionCard("Your dash", "Preview, not connected") {
-            onMessage("Open the connection from Devices")
+        ActionCard("Your dash", connectionText) {
+            if (connection.bikeWifiDetected) {
+                onMessage("Bike Wi-Fi is visible, but the dash protocol is not connected")
+            } else {
+                onMessage("Turn the key on and wait for the dash Wi-Fi")
+            }
         }
-        Button(onClick = { onMessage("Bluetooth pairing is unavailable in offline mode") }) {
-            Text("Set it up in Devices")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard(
+                "SPEED",
+                "${formatRideSpeed(liveRide.speedMetersPerSecond, units)} " +
+                    if (units == "mi") "mph" else "km/h",
+                Modifier.weight(1f),
+            )
+            MetricCard(
+                "DISTANCE",
+                "${formatRideDistance(liveRide.distanceMeters, units)} " +
+                    if (units == "mi") "mi" else "km",
+                Modifier.weight(1f),
+            )
         }
-        ActionCard("Follow the beat", "Moves at its own pace now") {
-            onMessage("Music controls require notification access")
+        ActionCard("Follow the beat", musicText) {
+            if (music.listenerAllowed) {
+                onMessage(if (music.playing) "Music is playing" else "Music is paused")
+            } else {
+                onOpenMusicAccess()
+            }
         }
         ActionCard("Plan a ride", "Plan a ride to see the rain along your route") {
             onOpenPlan()
@@ -913,6 +989,27 @@ private fun openBluetoothSettings(context: Context, onMessage: (String) -> Unit)
     } catch (_: ActivityNotFoundException) {
         onMessage("Bluetooth settings are unavailable on this phone")
     }
+}
+
+private fun openMusicAccess(context: Context, onMessage: (String) -> Unit) {
+    val detail = Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS")
+        .putExtra(
+            "android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+            ComponentName(context, MusicListener::class.java).flattenToString(),
+        )
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val list = Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val intents = if (Build.VERSION.SDK_INT >= 30) listOf(detail, list) else listOf(list)
+    for (intent in intents) {
+        try {
+            context.startActivity(intent)
+            return
+        } catch (_: ActivityNotFoundException) {
+            // Try the platform fallback below.
+        }
+    }
+    onMessage("Notification access settings are unavailable on this phone")
 }
 
 private fun openPlayOn(context: Context, onMessage: (String) -> Unit) {

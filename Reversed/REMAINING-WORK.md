@@ -309,6 +309,36 @@ Remaining specific gaps:
   `Routes.route` for missing gap/start roads, but the route service/backend
   contract and `Road`/`RouteAnswer` state owner are not implemented here.
 
+## Active live dashboard checkpoint
+
+Implemented in this continuation:
+
+- Traced the launched path: `MainActivity.kt` -> `setContent` ->
+  `ReAutoShareApp` -> `MainNavigation` -> Compose `DashScreen`.
+  `DashboardView.java` is not active.
+- Added real `RideRecorder.snapshot()` state for GPS availability, current
+  speed, accumulated distance, and last-fix time; Ride and Dash now render
+  those values only when Android supplies valid fixes.
+- Added actual current-SSID observation with the original `RE_` bike-Wi-Fi
+  evidence. The UI distinguishes Wi-Fi detection from a successful dash
+  protocol connection and does not report a fake connected state.
+- Replaced the active `MusicListener` placeholder with a media-session
+  notification-listener bridge. It persists real active-session app/title/
+  artist/playing metadata, and the Dash screen displays it or opens the
+  original notification-listener settings path.
+
+Concrete blockers:
+
+- Original bike connection is not complete. `DashLink.keepConnected` is
+  JADX-failed; its Smali depends on `WifiJoiner`, `BikeNetwork`, `DashPorts`,
+  `Encoded`, bike Wi-Fi credentials, and the dash protocol state machine.
+  The current project has no verified bike credentials or protocol owner.
+- Full dash command/rendering/reconnect behavior remains unavailable for the
+  same evidence/hardware boundary.
+- No Android device was connected, so live speed, media metadata, Wi-Fi
+  detection, and service lifecycle remain build-verified but not runtime
+  demonstrated.
+
 ## Evidence and reference locations
 
 ### Supplied APK set
