@@ -283,6 +283,7 @@ private fun MainNavigation(
     val settingsStore = remember { LocalSettingsStore(context) }
     val testSound = remember { DeviceTestSound(context) }
     val deviceNotice = remember { DeviceNoticeNotifier(context) }
+    bikeConnectionController.autoReconnect = settingsStore.autoConnect()
     var activeRide by rememberSaveable { mutableStateOf(rideRecorder.isActive()) }
     var liveRide by remember { mutableStateOf(rideRecorder.snapshot()) }
     var dashConnection by remember { mutableStateOf(liveDashState.connection()) }
@@ -396,7 +397,9 @@ private fun MainNavigation(
         }
     }
     LaunchedEffect(bikeConnectionController) {
-        bikeConnectionController.reconnectSaved()
+        if (settingsStore.autoConnect()) {
+            bikeConnectionController.reconnectSaved()
+        }
     }
     DisposableEffect(bikeConnectionController) {
         onDispose {

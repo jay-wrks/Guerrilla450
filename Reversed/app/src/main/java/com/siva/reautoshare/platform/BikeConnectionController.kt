@@ -52,11 +52,15 @@ class BikeConnectionController(context: Context) {
     private val passwords = BikePasswordStore(appContext)
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var network: Network? = null
+    private var connectionGeneration = 0
     private var scanReceiver: BroadcastReceiver? = null
     private var scanTimeout: Runnable? = null
 
     @Volatile
     private var current = BikeConnectionSnapshot()
+
+    @Volatile
+    var autoReconnect: Boolean = false
 
     fun snapshot(): BikeConnectionSnapshot = current
 
@@ -131,6 +135,7 @@ class BikeConnectionController(context: Context) {
         }
         disconnect()
         return try {
+            val generation = ++connectionGeneration
             val specifier = WifiNetworkSpecifier.Builder()
                 .setSsid(bike.name)
                 .apply {
@@ -150,6 +155,7 @@ class BikeConnectionController(context: Context) {
             current = BikeConnectionSnapshot(BikeConnectionPhase.CONNECTING, bike.name)
             val next = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(available: Network) {
+                    if (generation != connectionGeneration) return
                     network = available
                     current = BikeConnectionSnapshot(
                         BikeConnectionPhase.WIFI_CONNECTED,
@@ -159,15 +165,22 @@ class BikeConnectionController(context: Context) {
                 }
 
                 override fun onLost(lost: Network) {
+                    if (generation != connectionGeneration) return
                     if (network == lost) network = null
                     current = BikeConnectionSnapshot(
                         BikeConnectionPhase.LOST,
                         bike.name,
                         "Bike Wi-Fi disconnected",
                     )
+                    if (autoReconnect) {
+                        main.post {
+                            if (generation == connectionGeneration) reconnectSaved()
+                        }
+                    }
                 }
 
                 override fun onUnavailable() {
+                    if (generation != connectionGeneration) return
                     current = BikeConnectionSnapshot(
                         BikeConnectionPhase.FAILED,
                         bike.name,
@@ -226,6 +239,7 @@ class BikeConnectionController(context: Context) {
     }
 
     fun disconnect() {
+        connectionGeneration++
         callback?.let {
             runCatching { connectivity.unregisterNetworkCallback(it) }
         }
