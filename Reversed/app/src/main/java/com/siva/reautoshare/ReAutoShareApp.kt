@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.siva.reautoshare.data.LocalSettingsStore
 import com.siva.reautoshare.platform.BluetoothWatcher
 import com.siva.reautoshare.platform.DeviceChoiceState
@@ -58,16 +59,21 @@ import com.siva.reautoshare.platform.DeviceSnapshot
 import com.siva.reautoshare.platform.DeviceNoticeEvent
 import com.siva.reautoshare.platform.DeviceNoticeNotifier
 import com.siva.reautoshare.platform.DeviceTestSound
-import com.siva.reautoshare.ride.LocalRideStore
 import com.siva.reautoshare.ride.RideCostRepository
 import com.siva.reautoshare.ride.RideHistoryRecord
 import com.siva.reautoshare.ride.RideHistoryRepository
+import com.siva.reautoshare.ride.RideCostRecord
+import com.siva.reautoshare.ride.RideRecorder
+import com.siva.reautoshare.ride.RideStopResult
 import com.siva.reautoshare.ride.RideTrackPoint
 import com.siva.reautoshare.ride.formatRideDistance
 import com.siva.reautoshare.ride.formatRideDuration
 import com.siva.reautoshare.ride.formatRideSpeed
+import com.siva.reautoshare.service.RideService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import java.io.File
+import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -254,17 +260,18 @@ private fun MainNavigation(
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val context = LocalContext.current
-    val rideStore = remember { LocalRideStore(context) }
+    val rideRecorder = remember { RideRecorder.get(context) }
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
     val settingsStore = remember { LocalSettingsStore(context) }
     val testSound = remember { DeviceTestSound(context) }
     val deviceNotice = remember { DeviceNoticeNotifier(context) }
-    var activeRide by rememberSaveable { mutableStateOf(rideStore.isActive()) }
+    var activeRide by rememberSaveable { mutableStateOf(rideRecorder.isActive()) }
     var deviceSnapshots by remember { mutableStateOf(deviceRepository.snapshots()) }
     var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedRideId by rememberSaveable { mutableStateOf<Long?>(null) }
     var historyVersion by remember { mutableIntStateOf(0) }
+    var costVersion by remember { mutableIntStateOf(0) }
     val rides = remember(historyVersion) { historyRepository.load() }
     val units = settingsStore.units()
     var appPickDevice by rememberSaveable { mutableStateOf<String?>(null) }
@@ -284,14 +291,23 @@ private fun MainNavigation(
     val startRide: () -> Unit = {
         if (locationAllowed) {
             if (gpsIsOn(context)) {
-                rideStore.start()
-                activeRide = true
-                onMessage("Ride started")
+                if (rideRecorder.start()) {
+                    RideService.start(context)
+                    activeRide = true
+                    onMessage("Ride started")
+                } else {
+                    onMessage("The ride couldn't start")
+                }
             } else {
                 onMessage("Turn on your phone's location first")
             }
         } else {
             onRequestLocation()
+        }
+    }
+    LaunchedEffect(rideRecorder) {
+        if (rideRecorder.resumeIfActive()) {
+            activeRide = true
         }
     }
     LaunchedEffect(bluetoothWatcher, activeRide) {
@@ -372,10 +388,17 @@ private fun MainNavigation(
                     hasLastRide = rides.isNotEmpty(),
                     onStart = startRide,
                     onStop = {
-                        rideStore.stop(0.0)
+                        val result = rideRecorder.stop()
+                        RideService.stop(context)
                         activeRide = false
                         historyVersion++
-                        onMessage("Ride ended")
+                        onMessage(
+                            when (result) {
+                                RideStopResult.TOO_SHORT -> "Ride too short to save"
+                                RideStopResult.FAILED -> "The ride couldn't be saved"
+                                else -> "Ride ended"
+                            },
+                        )
                     },
                     onOpenPlan = onOpenPlan,
                     onMessage = onMessage,
@@ -454,6 +477,9 @@ private fun MainNavigation(
                         onRecord = startRide,
                         onOpen = { selectedRideId = it },
                         trace = historyRepository::points,
+                        onShareCosts = {
+                            shareCostsFile(context, costRepository, rides, onMessage)
+                        },
                         onJoin = { chosen ->
                             if (chosen.size < 2) {
                                 onMessage("Choose at least two rides")
@@ -485,10 +511,38 @@ private fun MainNavigation(
                             ride = selectedRide,
                             units = units,
                             points = historyRepository.points(selectedRide),
-                            costs = costRepository.forRide(selectedRide.id),
+                            costs = remember(selectedRide.id, costVersion) {
+                                costRepository.forRide(selectedRide.id)
+                            },
                             onBack = { selectedRideId = null },
                             onShare = {
-                                onMessage("Ride sharing uses the original ShareSheet and is unavailable")
+                                shareRideFile(context, historyRepository, selectedRide, onMessage)
+                            },
+                            onAddCost = { amount ->
+                                val added = costRepository.add(
+                                    RideCostRecord(
+                                        id = System.currentTimeMillis(),
+                                        kind = "TOLL",
+                                        amount = amount,
+                                        atMillis = selectedRide.endMillis,
+                                        sharedBy = 1,
+                                        litres = 0.0,
+                                        full = false,
+                                        odometerKm = null,
+                                        rideId = selectedRide.id,
+                                        note = "",
+                                    ),
+                                )
+                                if (added) {
+                                    costVersion++
+                                    onMessage("Cost added")
+                                }
+                            },
+                            onRemoveCost = { cost ->
+                                if (costRepository.remove(cost)) {
+                                    costVersion++
+                                    onMessage("Cost removed")
+                                }
                             },
                             onDelete = {
                                 if (historyRepository.delete(selectedRide)) {
@@ -918,6 +972,7 @@ private fun RidesScreen(
     onRecord: () -> Unit,
     onOpen: (Long) -> Unit,
     trace: (RideHistoryRecord) -> List<RideTrackPoint>,
+    onShareCosts: () -> Unit,
     onJoin: (Set<Long>) -> Boolean,
 ) {
     var choosing by rememberSaveable { mutableStateOf(false) }
@@ -989,6 +1044,10 @@ private fun RidesScreen(
                 }
             }
             RideTotals(sortedRides, units)
+            TextButton(
+                onClick = onShareCosts,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Share costs as CSV") }
             sortedRides.forEach { ride ->
                 val isChosen = ride.id in chosen
                 RideHistoryCard(
@@ -1094,12 +1153,16 @@ private fun RideDetailScreen(
     ride: RideHistoryRecord,
     units: String,
     points: List<RideTrackPoint>,
-    costs: List<com.siva.reautoshare.ride.RideCostRecord>,
+    costs: List<RideCostRecord>,
     onBack: () -> Unit,
     onShare: () -> Unit,
+    onAddCost: (Double) -> Unit,
+    onRemoveCost: (RideCostRecord) -> Unit,
     onDelete: () -> Unit,
 ) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var addCostOpen by rememberSaveable { mutableStateOf(false) }
+    var amountText by rememberSaveable { mutableStateOf("") }
     ScreenList {
         Row(
             Modifier.fillMaxWidth(),
@@ -1135,15 +1198,31 @@ private fun RideDetailScreen(
             modifier = Modifier.fillMaxWidth(),
             textAlign = TextAlign.Center,
         )
+        TextButton(
+            onClick = {
+                amountText = ""
+                addCostOpen = true
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Add a cost") }
         if (costs.isNotEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text("Costs", style = MaterialTheme.typography.titleMedium)
                     costs.forEach { cost ->
-                        Text(
-                            "${cost.kind}: ${"%.2f".format(cost.share)}",
-                            color = Color(0xFF9CA4B7),
-                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${cost.kind}: ${"%.2f".format(cost.share)}",
+                                color = Color(0xFF9CA4B7),
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { onRemoveCost(cost) }) {
+                                Text("Remove")
+                            }
+                        }
                     }
                 }
             }
@@ -1152,6 +1231,35 @@ private fun RideDetailScreen(
             onClick = { confirmDelete = true },
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Delete") }
+    }
+    if (addCostOpen) {
+        val amount = amountText.toDoubleOrNull()
+        AlertDialog(
+            onDismissRequest = { addCostOpen = false },
+            title = { Text("Add a cost") },
+            text = {
+                TextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Amount") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = amount != null && amount >= 0.0,
+                    onClick = {
+                        if (amount != null) {
+                            addCostOpen = false
+                            onAddCost(amount)
+                        }
+                    },
+                ) { Text("Add") }
+            },
+            dismissButton = {
+                TextButton(onClick = { addCostOpen = false }) { Text("Cancel") }
+            },
+        )
     }
     if (confirmDelete) {
         AlertDialog(
@@ -1223,6 +1331,69 @@ private fun rideTimesText(startMillis: Long, endMillis: Long): String {
         "${rideTimeText(startMillis)} to ${rideTimeText(endMillis)}"
     } else {
         "${rideTimeText(startMillis)} to ${rideDayText(endMillis)}, ${rideTimeText(endMillis)}"
+    }
+}
+
+private fun shareRideFile(
+    context: Context,
+    history: RideHistoryRepository,
+    ride: RideHistoryRecord,
+    onMessage: (String) -> Unit,
+) {
+    val dateTime = Instant.ofEpochMilli(ride.id)
+        .atZone(ZoneId.systemDefault())
+    val name = dateTime.format(DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm"))
+    val fileName = "ride-${dateTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmm"))}.gpx"
+    try {
+        val folder = File(context.cacheDir, "shared").also { it.mkdirs() }
+        val file = File(folder, fileName)
+        file.writeText(history.gpx(ride, name))
+        val uri = FileProvider.getUriForFile(
+            context,
+            "com.siva.reautoshare.files",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_SEND)
+            .setType("application/gpx+xml")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(Intent.createChooser(intent, "Share ride"))
+    } catch (_: IOException) {
+        onMessage("The ride couldn't be prepared")
+    } catch (_: IllegalArgumentException) {
+        onMessage("The ride couldn't be prepared")
+    } catch (_: ActivityNotFoundException) {
+        onMessage("No app can share this ride")
+    }
+}
+
+private fun shareCostsFile(
+    context: Context,
+    costs: RideCostRepository,
+    rides: List<RideHistoryRecord>,
+    onMessage: (String) -> Unit,
+) {
+    val date = LocalDate.now().toString()
+    try {
+        val folder = File(context.cacheDir, "shared").also { it.mkdirs() }
+        val file = File(folder, "ride-costs-$date.csv")
+        file.writeText(costs.csv(rides))
+        val uri = FileProvider.getUriForFile(
+            context,
+            "com.siva.reautoshare.files",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_SEND)
+            .setType("text/csv")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(Intent.createChooser(intent, "Share costs"))
+    } catch (_: IOException) {
+        onMessage("The costs couldn't be prepared")
+    } catch (_: IllegalArgumentException) {
+        onMessage("The costs couldn't be prepared")
+    } catch (_: ActivityNotFoundException) {
+        onMessage("No app can share these costs")
     }
 }
 

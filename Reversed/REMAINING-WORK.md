@@ -207,12 +207,10 @@ Device subsystem blockers that remain explicit:
 
 Exact next task:
 
-Trace and implement the remaining evidence-backed ride lifecycle:
-`RideRecorder`, `RideService`, `AppViewModel.startRide`, and
-`RideStore.finish`, so a real recorded track can create the original
-`.ride`/`.track` files. Then wire the original `ShareSheet` callback and
-the `CostActions` add/remove/share callbacks plus the `findRoads`/gap
-metadata that follows a successful `RideStore.join`.
+Complete process-death recovery and phone-health fields for the recorder,
+then investigate the remaining full `ShareSheet` media path. Keep
+`findRoads` disabled until the original `Routes.route` backend contract is
+available and verified.
 
 ## Rides/history implementation checkpoint
 
@@ -231,8 +229,9 @@ Implemented in this continuation:
 - Added original-format cost reading for `<id>.costs` files based on
   `core/ride/CostText.java` and `data/CostStore.java`, including amount,
   shared-by, litres, full, odometer, ride ID, note escaping, and per-person
-  share. The current detail view is read-only; original cost add/remove/share
-  callbacks remain outstanding.
+  share. The earlier read-only gap is now closed for ride-cost add/remove and
+  CSV sharing; the full global mileage/fill-up cost model remains outside the
+  current project state.
 - Replaced the Rides placeholder in
   `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/ReAutoShareApp.kt`
   with empty-state, totals, route-card, selection, join validation, detail,
@@ -262,6 +261,53 @@ BUILD SUCCESSFUL in 19s
 The unit-test variants have no test sources (`NO-SOURCE`). No Android device
 is connected, so installation, screenshots, and runtime comparison remain
 unverified.
+
+## Ride lifecycle/detail-action checkpoint
+
+Implemented in this continuation:
+
+- Added
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/ride/RideRecorder.kt`.
+  It requests Android GPS updates at the original 1000 ms interval, converts
+  locations using the original elapsed-realtime timestamp correction, rejects
+  fixes over 35 metres accuracy, applies the recovered `RideEngine` movement
+  thresholds (1.2 m/s moving threshold and 70 m/s implausible-jump handling),
+  writes exact six-column `.track` lines, and finalizes summaries through the
+  original 100-metre retention rule.
+- Replaced the manifest-only
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/service/RideService.java`
+  placeholder with a foreground service using the original `ride` channel,
+  notification identity/action, service start/stop boundary, and recorder
+  ownership. The service remains limited to the recovered ride portion; dash,
+  sharing, and crash state owners are not present.
+- Connected Ride start/end in
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/ReAutoShareApp.kt`
+  to `RideRecorder` and `RideService`. No GPS points or rides are fabricated;
+  a ride is saved only when Android delivers enough valid movement.
+- Expanded
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/ride/RideHistoryRepository.kt`
+  with exact summary finalization, original-format cost add/remove/CSV
+  persistence, and GPX generation from recorded track files.
+- Added source-backed Rides/detail actions:
+  `Add a cost`, cost removal, and `Share ride`; the Rides-level cost tile
+  exposes `Share costs as CSV`.
+  GPX sharing uses the original `FileProvider` authority and
+  `application/gpx+xml` chooser path. Added
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/res/xml/shared_files.xml`
+  and the matching manifest provider.
+- Updated the ride service manifest declaration to the original
+  `location|connectedDevice|mediaProjection` foreground-service types.
+
+Remaining specific gaps:
+
+- Phone temperature/battery fields are not available from the recreation's
+  current state owner, so finalized summaries omit optional `phone_*` keys.
+- Full media `ShareSheet` picture/GIF/video generation, overlay/scenery
+  choices, and `ShareActions.make/send/save` are not substituted. The
+  recoverable GPX export path is implemented.
+- Smali establishes `AppViewModel.findRoads` and `roadBetween` call
+  `Routes.route` for missing gap/start roads, but the route service/backend
+  contract and `Road`/`RouteAnswer` state owner are not implemented here.
 
 ## Evidence and reference locations
 

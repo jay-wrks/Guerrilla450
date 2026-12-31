@@ -1,0 +1,352 @@
+package com.siva.reautoshare.ride
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.content.ContextCompat
+import java.io.BufferedWriter
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStreamWriter
+import java.util.Locale
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+data class RecordedRideStats(
+    val startMillis: Long,
+    val endMillis: Long,
+    val distanceMeters: Double,
+    val movingMillis: Long,
+    val topSpeedMetersPerSecond: Float,
+) {
+    val totalMillis: Long
+        get() = (endMillis - startMillis).coerceAtLeast(0L)
+}
+
+enum class RideStopResult {
+    SAVED,
+    TOO_SHORT,
+    NOT_RUNNING,
+    FAILED,
+}
+
+/**
+ * GPS recorder based on the original Gps, RideRecorder, RideEngine and
+ * TrackWriter contracts. It only writes locations delivered by Android.
+ */
+class RideRecorder private constructor(context: Context) {
+    private val appContext = context.applicationContext
+    private val locations = appContext.getSystemService(LocationManager::class.java)
+    private val history = RideHistoryRepository(appContext)
+    private val preferences = appContext.getSharedPreferences("ride_state", Context.MODE_PRIVATE)
+    private val lock = Any()
+    private var session: Session? = null
+
+    private class Session(
+        val id: Long,
+        val engine: RecordingEngine,
+        val writer: TrackWriter,
+        val listener: LocationListener,
+        val thread: HandlerThread,
+    )
+
+    fun isActive(): Boolean = preferences.getBoolean(KEY_ACTIVE, false)
+
+    fun activeSince(): Long = preferences.getLong(KEY_ID, 0L)
+
+    fun start(): Boolean = synchronized(lock) {
+        if (session != null) return true
+        if (!hasFineLocation() || !isGpsOn()) return false
+        if (isActive()) return resumeLocked()
+        val id = System.currentTimeMillis()
+        val track = history.trackFile(id)
+        return try {
+            val thread = HandlerThread("gps").also { it.start() }
+            val writer = TrackWriter(track, append = false)
+            val engine = RecordingEngine(id)
+            val listener = locationListener(engine, writer)
+            locations.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER,
+                1000L,
+                0.0f,
+                listener,
+                thread.looper,
+            )
+            session = Session(id, engine, writer, listener, thread)
+            preferences.edit()
+                .putBoolean(KEY_ACTIVE, true)
+                .putLong(KEY_ID, id)
+                .apply()
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IOException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    fun resumeIfActive(): Boolean = synchronized(lock) {
+        if (session != null) return true
+        if (!isActive()) return false
+        if (!hasFineLocation() || !isGpsOn()) return false
+        resumeLocked()
+    }
+
+    fun stop(): RideStopResult = synchronized(lock) {
+        val current = session ?: return if (isActive()) {
+            preferences.edit().putBoolean(KEY_ACTIVE, false).apply()
+            RideStopResult.FAILED
+        } else {
+            RideStopResult.NOT_RUNNING
+        }
+        session = null
+        try {
+            locations.removeUpdates(current.listener)
+        } catch (_: SecurityException) {
+            // The recording is still finalized from the fixes already written.
+        }
+        current.thread.quitSafely()
+        val stats = current.engine.finish(System.currentTimeMillis())
+        val closeResult = runCatching { current.writer.close() }
+        preferences.edit().putBoolean(KEY_ACTIVE, false).apply()
+        if (closeResult.isFailure) return RideStopResult.FAILED
+        return try {
+            if (history.finish(current.id, stats)) {
+                RideStopResult.SAVED
+            } else {
+                RideStopResult.TOO_SHORT
+            }
+        } catch (exception: RuntimeException) {
+            Log.w("RideRecorder", "This ride can't be saved", exception)
+            RideStopResult.FAILED
+        }
+    }
+
+    private fun resumeLocked(): Boolean {
+        val id = activeSince()
+        if (id <= 0L) return false
+        val track = history.trackFile(id)
+        return try {
+            val engine = RecordingEngine(id)
+            history.trackPoints(id).forEach { point ->
+                engine.add(
+                    RecordedFix(
+                        timeMillis = point.timeMillis,
+                        latitude = point.latitude,
+                        longitude = point.longitude,
+                        accuracyMeters = point.accuracyMeters,
+                        speed = point.speedMetersPerSecond,
+                        altitude = point.altitudeMeters,
+                    ),
+                )
+            }
+            val thread = HandlerThread("gps").also { it.start() }
+            val writer = TrackWriter(track, append = true)
+            val listener = locationListener(engine, writer)
+            locations.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER,
+                1000L,
+                0.0f,
+                listener,
+                thread.looper,
+            )
+            session = Session(id, engine, writer, listener, thread)
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IOException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    private fun locationListener(
+        engine: RecordingEngine,
+        writer: TrackWriter,
+    ): LocationListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            val fix = RecordedFix.from(location)
+            if (engine.add(fix)) {
+                try {
+                    writer.add(fix)
+                } catch (exception: IOException) {
+                    Log.w("RideRecorder", "A reading wasn't saved", exception)
+                } catch (exception: RuntimeException) {
+                    Log.w("RideRecorder", "A reading wasn't saved", exception)
+                }
+            }
+        }
+    }
+
+    private fun hasFineLocation(): Boolean =
+        ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+
+    private fun isGpsOn(): Boolean = runCatching {
+        locations.allProviders.contains(LocationManager.GPS_PROVIDER) &&
+            locations.isProviderEnabled(LocationManager.GPS_PROVIDER)
+    }.getOrDefault(false)
+
+    private class TrackWriter(file: File, append: Boolean) : AutoCloseable {
+        private val output = BufferedWriter(
+            OutputStreamWriter(FileOutputStream(file, append), Charsets.UTF_8),
+            8192,
+        )
+        private var waiting = 0
+
+        init {
+            if (!append) {
+                output.append("time,latitude,longitude,accuracy,speed,altitude").append('\n')
+            }
+        }
+
+        fun add(fix: RecordedFix) {
+            val speed = fix.speed?.let { String.format(Locale.ROOT, "%.2f", it) } ?: ""
+            val altitude = fix.altitude?.let { String.format(Locale.ROOT, "%.1f", it) } ?: ""
+            output.append(
+                String.format(
+                    Locale.ROOT,
+                    "%d,%.6f,%.6f,%.1f,%s,%s",
+                    fix.timeMillis,
+                    fix.latitude,
+                    fix.longitude,
+                    fix.accuracyMeters,
+                    speed,
+                    altitude,
+                ),
+            ).append('\n')
+            waiting++
+            if (waiting >= 10) {
+                output.flush()
+                waiting = 0
+            }
+        }
+
+        override fun close() {
+            output.close()
+        }
+    }
+
+    private data class RecordedFix(
+        val timeMillis: Long,
+        val latitude: Double,
+        val longitude: Double,
+        val accuracyMeters: Float,
+        val speed: Float?,
+        val altitude: Double?,
+    ) {
+        companion object {
+            fun from(location: Location): RecordedFix {
+                val ageMillis = (
+                    SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos
+                    ) / 1_000_000L
+                return RecordedFix(
+                    timeMillis = System.currentTimeMillis() - ageMillis,
+                    latitude = location.latitude,
+                    longitude = location.longitude,
+                    accuracyMeters = if (location.hasAccuracy()) location.accuracy else 100.0f,
+                    speed = location.speed.takeIf { location.hasSpeed() },
+                    altitude = location.altitude.takeIf { location.hasAltitude() },
+                )
+            }
+        }
+    }
+
+    private class RecordingEngine(private val startMillis: Long) {
+        private val elsewhere = ArrayList<RecordedFix>()
+        private var last: RecordedFix? = null
+        private var lastSpeed = 0.0f
+        private var stats = RecordedRideStats(startMillis, startMillis, 0.0, 0L, 0.0f)
+
+        fun add(fix: RecordedFix): Boolean {
+            if (fix.accuracyMeters > 35.0f || fix.timeMillis < stats.startMillis) return false
+            val previous = last
+            if (previous == null) {
+                last = fix
+                lastSpeed = fix.speed ?: 0.0f
+                stats = stats.copy(endMillis = fix.timeMillis)
+                return true
+            }
+            val elapsed = fix.timeMillis - previous.timeMillis
+            if (elapsed <= 0L) return false
+            val distance = metresBetween(previous, fix)
+            val impliedSpeed = distance / (elapsed / 1000.0)
+            if (impliedSpeed > 70.0) {
+                elsewhere.add(fix)
+                if (elsewhere.size < 4) return false
+                elsewhere.clear()
+                last = fix
+                lastSpeed = fix.speed ?: 0.0f
+                stats = stats.copy(endMillis = fix.timeMillis)
+                return true
+            }
+            elsewhere.clear()
+            val currentSpeed = fix.speed ?: impliedSpeed.toFloat()
+            val moving = if (elapsed > 10_000L) {
+                impliedSpeed >= 1.2 &&
+                    distance > previous.accuracyMeters + fix.accuracyMeters
+            } else {
+                currentSpeed >= 1.2f
+            }
+            val movementSpeed = movingSpeed(currentSpeed)
+            stats = stats.copy(
+                endMillis = fix.timeMillis,
+                distanceMeters = stats.distanceMeters + if (moving) distance else 0.0,
+                movingMillis = stats.movingMillis + if (moving) elapsed else 0L,
+                topSpeedMetersPerSecond = max(
+                    stats.topSpeedMetersPerSecond,
+                    min(movementSpeed, movingSpeed(lastSpeed)),
+                ),
+            )
+            last = fix
+            lastSpeed = currentSpeed
+            return true
+        }
+
+        fun finish(nowMillis: Long): RecordedRideStats =
+            stats.copy(endMillis = max(stats.endMillis, nowMillis))
+
+        private fun movingSpeed(speed: Float): Float = if (speed >= 1.2f) speed else 0.0f
+
+        private fun metresBetween(a: RecordedFix, b: RecordedFix): Double {
+            val halfLat = Math.toRadians(b.latitude - a.latitude) / 2.0
+            val halfLon = Math.toRadians(b.longitude - a.longitude) / 2.0
+            val value = (
+                sin(halfLon) * sin(halfLon) *
+                    cos(Math.toRadians(b.latitude)) *
+                    cos(Math.toRadians(a.latitude)) +
+                    sin(halfLat) * sin(halfLat)
+                ).coerceIn(0.0, 1.0)
+            return asin(sqrt(value)) * 12_742_000.0
+        }
+    }
+
+    companion object {
+        private const val KEY_ACTIVE = "active"
+        private const val KEY_ID = "ride_id"
+
+        @Volatile
+        private var instance: RideRecorder? = null
+
+        fun get(context: Context): RideRecorder =
+            instance ?: synchronized(this) {
+                instance ?: RideRecorder(context).also { instance = it }
+            }
+    }
+}

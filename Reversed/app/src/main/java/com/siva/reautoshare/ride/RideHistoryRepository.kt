@@ -2,6 +2,10 @@ package com.siva.reautoshare.ride
 
 import android.content.Context
 import java.io.File
+import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -74,6 +78,70 @@ class RideHistoryRepository(context: Context) {
 
     fun points(ride: RideHistoryRecord): List<RideTrackPoint> {
         return ride.parts.flatMap(::pointsForId)
+    }
+
+    fun gpx(ride: RideHistoryRecord, name: String): String {
+        return buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+            append("<gpx version=\"1.1\" creator=\"REAutoShare\" ")
+            append("xmlns=\"http://www.topografix.com/GPX/1/1\">\n")
+            append("  <trk>\n    <name>")
+            append(escapeXml(name))
+            append("</name>\n")
+            ride.parts.forEach { part ->
+                append("    <trkseg>\n")
+                pointsForId(part).forEach { point ->
+                    append(
+                        "      <trkpt lat=\"%.6f\" lon=\"%.6f\">".format(
+                            Locale.ROOT,
+                            point.latitude,
+                            point.longitude,
+                        ),
+                    )
+                    point.altitudeMeters?.let {
+                        append("<ele>%.1f</ele>".format(Locale.ROOT, it))
+                    }
+                    append("<time>")
+                    append(
+                        DateTimeFormatter.ISO_INSTANT.format(
+                            Instant.ofEpochMilli(point.timeMillis),
+                        ),
+                    )
+                    append("</time></trkpt>\n")
+                }
+                append("    </trkseg>\n")
+            }
+            append("  </trk>\n</gpx>\n")
+        }
+    }
+
+    private fun escapeXml(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+
+    fun trackPoints(id: Long): List<RideTrackPoint> = pointsForId(id)
+
+    internal fun trackFile(id: Long): File {
+        folder.mkdirs()
+        return File(folder, "$id.track")
+    }
+
+    internal fun finish(id: Long, stats: RecordedRideStats): Boolean {
+        if (stats.distanceMeters < 100.0) {
+            trackFile(id).delete()
+            File(folder, "$id.group").delete()
+            return false
+        }
+        val summary = buildString {
+            append("start=").append(stats.startMillis).append('\n')
+            append("end=").append(stats.endMillis).append('\n')
+            append("metres=").append(stats.distanceMeters).append('\n')
+            append("moving=").append(stats.movingMillis).append('\n')
+            append("top=").append(stats.topSpeedMetersPerSecond).append('\n')
+        }
+        File(folder, "$id.ride").writeText(summary)
+        return true
     }
 
     private fun pointsForId(id: Long): List<RideTrackPoint> {
@@ -246,6 +314,137 @@ class RideCostRepository(context: Context) {
             }
         }.getOrDefault(emptyList())
     }
+
+    fun add(cost: RideCostRecord): Boolean {
+        val rideId = cost.rideId ?: return false
+        val file = File(folder, "$rideId.costs")
+        val costs = forRide(rideId).filterNot { it.id == cost.id } + cost
+        write(file, costs.sortedBy { it.atMillis })
+        return true
+    }
+
+    fun remove(cost: RideCostRecord): Boolean {
+        val rideId = cost.rideId ?: return false
+        val file = File(folder, "$rideId.costs")
+        val remaining = forRide(rideId).filterNot { it.id == cost.id }
+        if (remaining.isEmpty()) {
+            return file.delete()
+        }
+        write(file, remaining)
+        return true
+    }
+
+    fun csv(rides: List<RideHistoryRecord>): String {
+        val startById = rides.flatMap { ride ->
+            ride.parts.map { it to ride.startMillis }
+        }.toMap()
+        val rows = rides.flatMap { ride ->
+            ride.parts.flatMap { part -> forRide(part) }
+        }.sortedBy { it.atMillis }
+        val header = listOf(
+            "Date",
+            "Time",
+            "Ride",
+            "Kind",
+            "Note",
+            "Amount",
+            "Shared by",
+            "Your share",
+            "Litres",
+            "Price per litre",
+            "Full tank",
+            "Odometer km",
+            "Ride km",
+            "In totals",
+        )
+        val day = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+        val time = DateTimeFormatter.ofPattern("HH:mm")
+        val zone = ZoneId.systemDefault()
+        return buildString {
+            append(header.joinToString(",") { csvCell(it) }).append('\n')
+            rows.forEach { cost ->
+                val local = Instant.ofEpochMilli(cost.atMillis).atZone(zone)
+                val rideStart = cost.rideId?.let(startById::get)
+                val rideText = rideStart?.let {
+                    val rideLocal = Instant.ofEpochMilli(it).atZone(zone)
+                    "${rideLocal.format(day)} ${rideLocal.format(time)}"
+                } ?: ""
+                val kind = when (cost.kind) {
+                    "FILL_UP" -> "Fill-up"
+                    "TOLL" -> "Toll"
+                    "PARKING" -> "Parking"
+                    "FOOD" -> "Food"
+                    "SERVICE" -> "Service"
+                    else -> "Other"
+                }
+                val fields = listOf(
+                    local.format(day),
+                    local.format(time),
+                    rideText,
+                    kind,
+                    cost.note,
+                    "%.2f".format(Locale.ROOT, cost.amount),
+                    cost.sharedBy.toString(),
+                    "%.2f".format(Locale.ROOT, cost.share),
+                    "%.2f".format(Locale.ROOT, cost.litres),
+                    "%.2f".format(Locale.ROOT, cost.pricePerLitre()),
+                    if (cost.full) "yes" else "",
+                    cost.odometerKm?.let { "%.0f".format(Locale.ROOT, it) } ?: "",
+                    "",
+                    if (cost.kind != "FILL_UP") "yes" else "no",
+                )
+                append(fields.joinToString(",") { csvCell(it) }).append('\n')
+            }
+        }
+    }
+
+    private fun RideCostRecord.pricePerLitre(): Double =
+        if (litres > 0.0) amount / litres else 0.0
+
+    private fun write(file: File, costs: List<RideCostRecord>) {
+        file.parentFile?.mkdirs()
+        val replacement = File(file.parentFile, "${file.name}.new")
+        replacement.writeText(
+            buildString {
+                append("# REAutoShare costs 1\n")
+                costs.forEach { cost ->
+                    append(
+                        listOf(
+                            cost.id.toString(),
+                            cost.kind,
+                            cost.amount.toString(),
+                            cost.atMillis.toString(),
+                            cost.sharedBy.toString(),
+                            cost.litres.toString(),
+                            if (cost.full) "1" else "0",
+                            cost.odometerKm?.toString() ?: "",
+                            cost.rideId?.toString() ?: "",
+                            escape(cost.note),
+                        ).joinToString("\t"),
+                    ).append('\n')
+                }
+            },
+        )
+        if (!replacement.renameTo(file)) {
+            file.delete()
+            if (!replacement.renameTo(file)) {
+                throw IOException("Could not replace ${file.name}")
+            }
+        }
+    }
+
+    private fun escape(value: String): String = value
+        .replace("\\", "\\\\")
+        .replace("\t", "\\t")
+        .replace("\r", "")
+        .replace("\n", "\\n")
+
+    private fun csvCell(value: String): String =
+        if (value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
+            "\"${value.replace("\"", "\"\"")}\""
+        } else {
+            value
+        }
 
     private fun parseLine(line: String): RideCostRecord? {
         if (line.isBlank() || line.startsWith("#")) return null

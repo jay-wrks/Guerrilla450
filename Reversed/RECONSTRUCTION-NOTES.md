@@ -180,12 +180,60 @@ Current recreation files:
   recovered track points, validates selections, displays cost shares, and
   confirms deletion.
 
-The Rides area is **Partial**, not complete. The original `RideRecorder` /
-`RideService` GPS lifecycle has not yet been connected to these files,
-road-gap enrichment after joining is unavailable, the original
-`CostActions` mutations are read-only here, and the original `ShareSheet`
-action remains an explicit blocker. No sample ride, route, cost, server
-response, or fallback state was invented.
+The Rides area is **Partial**, not complete. The recorder/service now
+connects Android-delivered GPS fixes to these files, but optional phone
+health, road-gap enrichment after joining, full media `ShareSheet`
+generation, and some original action-owner state remain unavailable. No
+sample ride, route, cost, server response, or fallback state was invented.
+
+## Ride lifecycle and detail actions
+
+- **Direct source:** `dash/RideRecorder.java` methods `start`, `stop`,
+  `use`, `tick`, `notePhone`, and `Recording` establish the recording
+  boundary, valid-fix handling, live engine updates, track writes, and
+  `RideStore.finish` call.
+- **Smali verified:** `dash/RideRecorder.smali` confirms the failed/suspicious
+  coroutine methods still call `RideStore.startTrack`, create
+  `RideEngine`, close `TrackWriter`, call `RideEngine.finish`, and invoke
+  `RideStore.finish`. The public `start(ZZ)`/`stop(ZZ)` methods launch those
+  coroutine boundaries.
+- **Direct source and Smali verified:** `platform/Gps.java` and
+  `platform/Gps$fixes$1.java`, plus
+  `smali/com/siva/reautoshare/platform/Gps$fixes$1.smali`, establish GPS
+  provider updates at 1000 ms/0 metres, elapsed-realtime timestamp
+  correction, and fine-location/provider gating.
+- **Direct source:** `core/ride/RideEngine.java` and
+  `core/ride/RideEngineKt.java` establish the 35 m accuracy filter, 70 m/s
+  jump handling, 1.2 m/s moving threshold, distance/moving/top-speed
+  accumulation, and finish timestamp behavior.
+- **Direct source:** `data/TrackWriter.java` and `core/ride/RideText.java`
+  establish the header, six-column track line, flush cadence, and summary
+  serialization. The recreation implements these contracts in
+  `ride/RideRecorder.kt` and `RideHistoryRepository.kt`.
+- **Direct source:** `service/RideService.java` establishes the `ride`
+  notification channel, foreground identity, stop action, service lifecycle,
+  and wake/service boundary. The failed `onCreate$2` coroutine was not copied;
+  its recoverable ride notification/service behavior is implemented without
+  inventing dash/crash state.
+- **Direct source:** `ui/AppViewModel.java` methods `startRide`, `endRide`,
+  `shareRide`, `gpxFile`, `shareCosts`, `addCost`, and `removeCost`, together
+  with `CostActions.java`, `CostStore.java`, `CostText.java`, `CostCsv.java`,
+  and `ShareActions.java`, establish the detail action boundaries.
+- **Direct source:** `ui/AppViewModel.java` `gpxFile` and `shareRide` use
+  `RideStore.gpx`, `FileProvider` authority
+  `com.siva.reautoshare.files`, MIME `application/gpx+xml`, filename
+  `ride-yyyy-MM-dd-HHmm.gpx`, and chooser title `Share ride`. The recreation
+  now follows this recoverable GPX path.
+- **Smali verified / Partial:** `AppViewModel.findRoads` calls
+  `roadBetween` for missing `Gap.road`/`StartPlace.road`; `roadBetween`
+  calls `Routes.route("", from, to, ...)` and converts a found route to
+  `Road`. The current project has no verified `Routes` service/backend, so
+  road enrichment remains explicitly unresolved.
+
+The current ride implementation is **Partial**: Android-delivered GPS fixes
+can now produce original-format track and summary files, and cost/GPX actions
+persist or share source-backed data. Optional phone health, full media
+ShareSheet generation, and route-service road enrichment remain unavailable.
 
 ## Incomplete or not testable
 
