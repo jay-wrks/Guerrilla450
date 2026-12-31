@@ -1,0 +1,12 @@
+###### Class Y0.a (Y0.a)
+.class public interface abstract LY0/a;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+
+# virtual methods
+.method public abstract a(F)F
+.end method
+
+.method public abstract b(F)F
+.end method

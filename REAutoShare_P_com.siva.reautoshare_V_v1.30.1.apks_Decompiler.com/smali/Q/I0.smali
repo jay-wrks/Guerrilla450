@@ -1,0 +1,50 @@
+###### Class Q.I0 (Q.I0)
+.class public final LQ/I0;
+.super La0/D;
+.source "SourceFile"
+
+
+# instance fields
+.field public c:I
+
+
+# direct methods
+.method public constructor <init>(IJ)V
+    .registers 4
+
+    invoke-direct {p0, p2, p3}, La0/D;-><init>(J)V
+
+    iput p1, p0, LQ/I0;->c:I
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public final a(La0/D;)V
+    .registers 3
+
+    const-string v0, "null cannot be cast to non-null type androidx.compose.runtime.SnapshotMutableIntStateImpl.IntStateStateRecord"
+
+    invoke-static {p1, v0}, LU3/l;->c(Ljava/lang/Object;Ljava/lang/String;)V
+
+    check-cast p1, LQ/I0;
+
+    iget p1, p1, LQ/I0;->c:I
+
+    iput p1, p0, LQ/I0;->c:I
+
+    return-void
+.end method
+
+.method public final b(J)La0/D;
+    .registers 4
+
+    new-instance v0, LQ/I0;
+
+    iget p0, p0, LQ/I0;->c:I
+
+    invoke-direct {v0, p0, p1, p2}, LQ/I0;-><init>(IJ)V
+
+    return-object v0
+.end method

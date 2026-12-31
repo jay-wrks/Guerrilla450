@@ -1,0 +1,212 @@
+# Reconstruction notes
+
+## Inventory
+
+- App identity from the decoded manifest: `com.siva.reautoshare`,
+  version `1.30.1`, version code `44`.
+- Minimum SDK is 29; target and compile SDK are 36.
+- The entry point is `com.siva.reautoshare.MainActivity`.
+- JADX identifies the UI as Jetpack Compose (`AppRootKt`, `FirstOpenScreenKt`,
+  `ThemeKt`, and Compose runtime calls in `MainActivity`).
+- The newly supplied directory contains `base.apk` (9.7 MB), one
+  `classes.dex`, and ABI, language, and density configuration splits. The
+  earlier extracted source/Smali tree corresponds to this base. The base
+  manifest confirms the Compose dependency set and the complete component
+  contract.
+- `ANDROID-RECONSTRUCTION.txt` reports 212 failed method reconstructions and
+  167 diagnostics. `jadx-report.json` reports zero inconsistent methods.
+
+## Completed
+
+- Created a standalone Gradle Android application under `Reversed`.
+- Preserved application ID, version identity, SDK bounds, launcher activity,
+  dark background, and relevant share/deep-link intent filters.
+- Reproduced the recovered `MainActivity` intent routing for:
+  `ACTION_SEND` text, GPX streams, `content://`/`file://` GPX views,
+  `reautoshare://join` links, and `open_group`, `open_devices`, and
+  `open_profile` extras.
+- Replaced the custom-view shell with a Compose root in
+  `ReAutoShareApp.kt`, including the recovered five tabs (`Ride`, `Dash`,
+  `Devices`, `Rides`, `Settings`), first-open motorcycle selection for
+  Himalayan 450, Guerrilla 450, and Bear 650, and local tab/card transitions.
+- Added a local Ride/Plan implementation based on the recovered RideScreen
+  tile names and actions: start/end recording state, group-ride entry,
+  rain/plan entry, route import selection, phone/GPS/battery status, and
+  last-ride state.
+- Added local Settings persistence for the recovered units, calm-motion,
+  automatic recording, automatic connection, and motorcycle choices.
+- Added Compose Dash states based on the recovered `Your dash`, connection,
+  beat, calls, joystick, and plan strings.
+- Added evidence-backed Devices states and runtime flows: Nearby-devices
+  permission, Bluetooth settings, connected GATT device observation, device
+  detail/forget interaction, and truthful no-device states.
+- Added
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/platform/BluetoothWatcher.kt`,
+  matching the recoverable `BluetoothWatch` behavior: profile proxies 1, 2,
+  and 22; GATT-connected devices; bonded-device filtering; hidden
+  `BluetoothDevice.isConnected`; major-class filtering; `DeviceKind.guess`
+  classification; reflected battery levels; Apple `+IPHONEACCEV` and
+  `+XEVENT` headset battery events; ACL, adapter, name, headset, A2DP, and
+  battery broadcasts; and profile/receiver lifecycle.
+- Added
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/platform/DeviceRepository.kt`
+  based on `DeviceBook.java`, `DeviceStore.java`, and `DeviceText.java`.
+  It preserves the original tab-separated 15-field device file shape, known
+  device choices, connected/lost/low/say-battery timing, warning choices, and
+  forget/choice mutation boundary.
+- Added
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/platform/DeviceTestSound.kt`
+  based on `platform/TestSound.java`.
+- Added
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/platform/DeviceNoticeNotifier.kt`
+  based on `platform/DeviceNotice.java`, including the `devices` channel,
+  description, notification content, request code/tag, icon, and
+  `open_devices` pending intent.
+- Matched the recoverable `DeviceCare.start` Smali ordering:
+  DeviceStore load, DeviceBook construction, Bluetooth watcher start,
+  immediate look, then 5-second riding or 60-second idle polling followed by
+  the 300ms delay.
+- Implemented the source-backed `AppRoot.openPlayOn` output-switcher and
+  Bluetooth-settings fallback, plus the `ACTION_PICK_ACTIVITY` maker-app
+  selection/open flow from `DevicesScreenKt.Naming`.
+- Added precise location permission handling before local Ride recording
+  starts, matching the recovered GPS permission dependency.
+- Added Compose dependencies compatible with the existing AGP 8.6.1 project;
+  the original APK's Compose versions were used as the reference where
+  available.
+- Generated a Gradle wrapper and built a debug APK successfully.
+
+## Devices and Ride permission audit
+
+The latest Devices/Ride permission implementation was audited against these
+original evidence paths before proceeding:
+
+- Nearby-device permission:
+  `/home/jay/works/Guerrilla450/REAutoShare_P_com.siva.reautoshare_V_v1.30.1.apks_Decompiler.com/sources/com/siva/reautoshare/ui/AppRootKt$AppRoot$14$2$2.java`
+  method `invoke$lambda$96$lambda$95` requests
+  `android.permission.BLUETOOTH_CONNECT`; the same flow's
+  `invoke$lambda$142$lambda$141` handles rationale versus app-details
+  settings. The Smali request is at
+  `smali/com/siva/reautoshare/ui/AppRootKt$AppRoot$14$2$2.smali` around the
+  `BLUETOOTH_CONNECT` permission request.
+- Bluetooth settings:
+  `AppRootKt$AppRoot$14$2$2.invoke$lambda$98$lambda$97` calls
+  `AppRootKt.openSettings` with
+  `android.settings.BLUETOOTH_SETTINGS`.
+- Bluetooth availability/permission:
+  `platform/BluetoothWatch.java` methods `getExists`, `getAllowed`, and
+  `getOn`, with equivalent Smali in
+  `smali/com/siva/reautoshare/platform/BluetoothWatch.smali`.
+- Connected-device observation:
+  `platform/BluetoothWatch.java` method `links` reads profile proxies 1 and
+  2 (and profile 22 on API 33+), `BluetoothManager.getConnectedDevices(7)`,
+  paired devices, and the hidden `BluetoothDevice.isConnected` method. The
+  recreated `platform/BluetoothWatcher.kt` now implements those watcher-level
+  operations. The source reference is
+  `platform/BluetoothWatch.java` methods `openProfiles`, `links`, `connected`,
+  `level`, `start`, and the receiver body; corresponding Smali is
+  `smali/com/siva/reautoshare/platform/BluetoothWatch.smali`.
+- Device detail actions:
+  `ui/screens/DevicesScreenKt.java` methods `DevicePage` and `HeroButtons`
+  expose `Test sound`, `Play on`, `Connect`, `Show place`, and the setting
+  labels `Show on the dash`, `Tell me if it drops off`, `Say its battery`,
+  and `Warn me at`. The `DeviceChoice` values and warning choices are in
+  `core/device/DeviceChoice.java`. Forgetting delegates to
+  `AppViewModel.forgetDevice` and `core/device/DeviceBook.forget`; the
+  current UI retains the evidence-backed controls but does not claim the
+  original encrypted device-book persistence.
+- Ride location permission:
+  `ui/AppRootKt.java` method `AppRoot$withLocation` requests fine and coarse
+  location, plus `POST_NOTIFICATIONS` on API 33+. Its
+  `AppRoot$lambda$263$lambda$262$lambda$261` callback checks the GPS provider
+  state before `AppViewModel.startRide`; `platform/Gps.java` methods
+  `getAllowed` and `isOn` are the direct references. The current recreation
+  now matches those checks and opens app details for the same non-rationale
+  denial case.
+
+The audit found and corrected the missing GPS-provider check, the missing
+API-33 notification permission in the location request, the Bluetooth-off
+versus no-adapter distinction, and the original rationale/app-details
+permission-denial behavior. No Rides screen work was included in this audit.
+
+DeviceBook persistence, notice words, choice mutations, loss timing, test
+sound, DeviceNotice notifications, Play on routing, and maker-app
+association are now implemented. Voice/RideCare can-speak gating, dash
+transport, DevicePlace, and connected-device volume/loudness remain
+unresolved and are not silently substituted. These blockers are supported by
+`dash/DeviceCare.java`, `dash/RideCare.java`, `core/device/DeviceBook.java`,
+`platform/Voice.java`, `platform/DeviceNotice.java`, and
+`ui/screens/DeviceActions.java`.
+
+## Rides/history implementation
+
+The Rides implementation was added only after tracing the original history
+classes:
+
+- **Direct source:** `ui/screens/RidesScreenKt.java` methods `NoRides`,
+  `ChoosingBar`, `RideCard`, `Totals`, `RideDetailScreen`, `RidesScreen`,
+  `RidesScreen$choose`, and `RidesScreen$join` establish the empty text,
+  selection wording and validation, card figures, totals, detail date/time
+  header, trace entry, share entry, and delete warning.
+- **Direct source:** `data/RideStore.java` constructor and methods
+  `load`, `points`, `delete`, `summary`, and `track` establish the
+  no-backup `rides` folder and `.ride`, `.track`, `.group`, and `.join`
+  files. `finish$lambda$32` confirms that rides below 100 metres are not
+  retained.
+- **Direct source:** `core/ride/RideText.java` methods `readSummary`,
+  `readTrackLine`, `summary`, and `trackLine` establish the exact summary
+  keys and six-column track format. The recreation reads those formats in
+  `ride/RideHistoryRepository.kt` and rejects malformed/out-of-range values.
+- **Direct source:** `core/ride/CostText.java` methods `read`, `line`, and
+  `write`, together with `data/CostStore.java` method `file`, establish the
+  tab-separated `.costs` format. The recreation reads existing ride cost
+  files without creating costs or sample data.
+- **Smali verified:** no failed/suspicious method was needed for the file
+  readers in this batch. The no-gap portion of `RideStore.join` and
+  `JoinText.write` is implemented: selected adjacent records write
+  `parts=`, `style=road`, and `count=false` to the final-part `.join` file,
+  and reload aggregates the constituent summaries. The road lookup after
+  joining (`AppViewModel.findRoads`) remains unresolved, as does
+  `ShareSheetKt.ShareSheet` plus `ShareActions`; neither is replaced by a
+  guessed backend or export format.
+
+Current recreation files:
+
+- `app/src/main/java/com/siva/reautoshare/ride/RideHistoryRepository.kt`
+  contains typed summary, track-point, and cost readers, deletion, and the
+  chronological adjacency check.
+- `app/src/main/java/com/siva/reautoshare/ReAutoShareApp.kt` now loads the
+  repository for the Rides tab, renders empty/list/detail states, draws
+  recovered track points, validates selections, displays cost shares, and
+  confirms deletion.
+
+The Rides area is **Partial**, not complete. The original `RideRecorder` /
+`RideService` GPS lifecycle has not yet been connected to these files,
+road-gap enrichment after joining is unavailable, the original
+`CostActions` mutations are read-only here, and the original `ShareSheet`
+action remains an explicit blocker. No sample ride, route, cost, server
+response, or fallback state was invented.
+
+## Incomplete or not testable
+
+- The detailed original Compose screen implementations and navigation graph,
+  full ride/GPS/map engine, first-open tour, maps,
+  first-open tour, maps, ride engine, vehicle telemetry, Bluetooth, media
+  projection, notification listener, accessibility service, crash alarm,
+  file provider, and backend integrations cannot be reconstructed as
+  maintainable behavior from decompilation alone. They are not silently
+  represented as working. The base APK confirms these components exist, but
+  does not provide source-level behavioral certainty.
+- Original Play licensing and app-protection components were not copied.
+- No emulator/device was available in this environment for install or
+  interactive flow validation; validation is limited to compilation and APK
+  metadata inspection.
+
+## Smali/JADX handling
+
+The complete concise list of the 212 methods whose JADX status is `failed` is
+in [failed-jadx-methods.txt](failed-jadx-methods.txt). The recreation does not
+copy those methods into the new project. Where behavior was retained (the
+activity intent routing), the recovered Java was cross-checked against the
+corresponding Smali shape; generated UI internals were not treated as
+authoritative.

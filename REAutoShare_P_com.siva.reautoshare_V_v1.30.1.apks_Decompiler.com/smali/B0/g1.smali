@@ -1,0 +1,26 @@
+###### Class B0.C0207g1 (B0.g1)
+.class public final LB0/g1;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+
+# instance fields
+.field public final a:Landroid/graphics/RenderNode;
+
+
+# direct methods
+.method public constructor <init>()V
+    .registers 3
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    new-instance v0, Landroid/graphics/RenderNode;
+
+    const-string v1, "Compose"
+
+    invoke-direct {v0, v1}, Landroid/graphics/RenderNode;-><init>(Ljava/lang/String;)V
+
+    iput-object v0, p0, LB0/g1;->a:Landroid/graphics/RenderNode;
+
+    return-void
+.end method

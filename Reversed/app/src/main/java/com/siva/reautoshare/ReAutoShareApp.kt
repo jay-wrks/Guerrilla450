@@ -1,0 +1,1348 @@
+package com.siva.reautoshare
+
+import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.siva.reautoshare.data.LocalSettingsStore
+import com.siva.reautoshare.platform.BluetoothWatcher
+import com.siva.reautoshare.platform.DeviceChoiceState
+import com.siva.reautoshare.platform.DeviceRepository
+import com.siva.reautoshare.platform.DeviceSnapshot
+import com.siva.reautoshare.platform.DeviceNoticeEvent
+import com.siva.reautoshare.platform.DeviceNoticeNotifier
+import com.siva.reautoshare.platform.DeviceTestSound
+import com.siva.reautoshare.ride.LocalRideStore
+import com.siva.reautoshare.ride.RideCostRepository
+import com.siva.reautoshare.ride.RideHistoryRecord
+import com.siva.reautoshare.ride.RideHistoryRepository
+import com.siva.reautoshare.ride.RideTrackPoint
+import com.siva.reautoshare.ride.formatRideDistance
+import com.siva.reautoshare.ride.formatRideDuration
+import com.siva.reautoshare.ride.formatRideSpeed
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+
+private val ReAutoShareColors = darkColorScheme(
+    background = Color(0xFF05060D),
+    surface = Color(0xFF131622),
+    primary = Color(0xFFFEF0DC),
+    onPrimary = Color(0xFF211A15),
+    onBackground = Color(0xFFFEF0DC),
+    onSurface = Color(0xFFFEF0DC),
+)
+
+private val tabs = listOf("Ride", "Dash", "Devices", "Rides", "Settings")
+private val motorcycles = listOf("Himalayan 450", "Guerrilla 450", "Bear 650")
+
+@Composable
+fun ReAutoShareApp(
+    activity: Activity,
+    externalMessage: String?,
+    onMessage: (String) -> Unit,
+    onImportGpx: (Uri) -> Unit,
+) {
+    var firstOpen by rememberSaveable {
+        mutableStateOf(
+            !activity.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                .getBoolean("first_open_seen", false),
+        )
+    }
+    var bike by rememberSaveable { mutableIntStateOf(0) }
+    var planOpen by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    var nearbyAllowed by remember { mutableStateOf(nearbyDevicesAllowed(context)) }
+    var locationAllowed by remember { mutableStateOf(locationPermissionGranted(context)) }
+    val bluetoothWatcher = remember { BluetoothWatcher(context) {} }
+    DisposableEffect(bluetoothWatcher, nearbyAllowed) {
+        if (nearbyAllowed) bluetoothWatcher.start()
+        onDispose { bluetoothWatcher.close() }
+    }
+    val nearbyPermission = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        nearbyAllowed = granted || Build.VERSION.SDK_INT < 31
+        if (granted) {
+            onMessage("Nearby devices allowed")
+        } else if (Build.VERSION.SDK_INT >= 31 &&
+            !activity.shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)
+        ) {
+            onMessage("Allow Nearby devices for REAutoShare here")
+            openAppDetails(context, onMessage)
+        } else {
+            onMessage("Your intercom's battery needs this")
+        }
+    }
+    val locationPermission = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        locationAllowed = locationPermissionGranted(context)
+        if (locationAllowed) {
+            onMessage("Location allowed")
+        } else if (!activity.shouldShowRequestPermissionRationale(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            )
+        ) {
+            onMessage("Allow precise location for REAutoShare here")
+            openAppDetails(context, onMessage)
+        } else {
+            onMessage("Precise location is needed for speed and Wi-Fi names")
+        }
+    }
+    val pickGpx = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            onImportGpx(uri)
+        }
+    }
+    MaterialTheme(colorScheme = ReAutoShareColors) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            if (firstOpen) {
+                FirstOpenScreen(
+                    selectedBike = bike,
+                    onBikeSelected = { bike = it },
+                    onContinue = {
+                        activity.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                            .edit().putBoolean("first_open_seen", true).apply()
+                        LocalSettingsStore(activity).setBikeName(motorcycles[bike])
+                        firstOpen = false
+                    },
+                )
+            } else if (planOpen) {
+                PlanScreen(
+                    externalMessage = externalMessage,
+                    onBack = { planOpen = false },
+                    onImportGpx = {
+                        pickGpx.launch(arrayOf("application/gpx+xml", "application/gpx",
+                            "application/x-gpx+xml", "application/octet-stream", "text/xml"))
+                    },
+                    onMessage = onMessage,
+                )
+            } else {
+                MainNavigation(
+                    externalMessage = externalMessage,
+                    onMessage = onMessage,
+                    onOpenPlan = { planOpen = true },
+                    nearbyAllowed = nearbyAllowed,
+                    onAllowNearby = {
+                        if (Build.VERSION.SDK_INT >= 31) {
+                            nearbyPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        } else {
+                            nearbyAllowed = true
+                            onMessage("Nearby devices are managed by Bluetooth settings")
+                        }
+                    },
+                    onBluetoothSettings = {
+                        openBluetoothSettings(context, onMessage)
+                    },
+                    bluetoothExists = bluetoothWatcher.exists(),
+                    bluetoothOn = bluetoothWatcher.isOn(),
+                    deviceRepository = remember { DeviceRepository(context) },
+                    bluetoothWatcher = bluetoothWatcher,
+                    locationAllowed = locationAllowed,
+                    onRequestLocation = {
+                        if (Build.VERSION.SDK_INT >= 23) {
+                            locationPermission.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ) + if (Build.VERSION.SDK_INT >= 33) {
+                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    emptyArray()
+                                },
+                            )
+                        } else {
+                            locationAllowed = true
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FirstOpenScreen(
+    selectedBike: Int,
+    onBikeSelected: (Int) -> Unit,
+    onContinue: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("REAutoShare", style = MaterialTheme.typography.headlineLarge)
+        Text("Choose your motorcycle", color = Color(0xFF9CA4B7))
+        Spacer(Modifier.height(24.dp))
+        motorcycles.forEachIndexed { index, name ->
+            ChoiceCard(name, index == selectedBike) { onBikeSelected(index) }
+            Spacer(Modifier.height(10.dp))
+        }
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = onContinue) { Text("Continue") }
+    }
+}
+
+@Composable
+private fun MainNavigation(
+    externalMessage: String?,
+    onMessage: (String) -> Unit,
+    onOpenPlan: () -> Unit,
+    nearbyAllowed: Boolean,
+    onAllowNearby: () -> Unit,
+    onBluetoothSettings: () -> Unit,
+    bluetoothExists: Boolean,
+    bluetoothOn: Boolean,
+    deviceRepository: DeviceRepository,
+    bluetoothWatcher: BluetoothWatcher,
+    locationAllowed: Boolean,
+    onRequestLocation: () -> Unit,
+) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val rideStore = remember { LocalRideStore(context) }
+    val historyRepository = remember { RideHistoryRepository(context) }
+    val costRepository = remember { RideCostRepository(context) }
+    val settingsStore = remember { LocalSettingsStore(context) }
+    val testSound = remember { DeviceTestSound(context) }
+    val deviceNotice = remember { DeviceNoticeNotifier(context) }
+    var activeRide by rememberSaveable { mutableStateOf(rideStore.isActive()) }
+    var deviceSnapshots by remember { mutableStateOf(deviceRepository.snapshots()) }
+    var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedRideId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var historyVersion by remember { mutableIntStateOf(0) }
+    val rides = remember(historyVersion) { historyRepository.load() }
+    val units = settingsStore.units()
+    var appPickDevice by rememberSaveable { mutableStateOf<String?>(null) }
+    val appPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val component = result.data?.component
+        val id = appPickDevice
+        appPickDevice = null
+        if (result.resultCode == Activity.RESULT_OK && component != null && id != null) {
+            if (deviceRepository.chooseApp(id, component.flattenToString())) {
+                deviceSnapshots = deviceRepository.snapshots()
+                openDeviceApp(context, component, onMessage)
+            }
+        }
+    }
+    val startRide: () -> Unit = {
+        if (locationAllowed) {
+            if (gpsIsOn(context)) {
+                rideStore.start()
+                activeRide = true
+                onMessage("Ride started")
+            } else {
+                onMessage("Turn on your phone's location first")
+            }
+        } else {
+            onRequestLocation()
+        }
+    }
+    LaunchedEffect(bluetoothWatcher, activeRide) {
+        while (isActive) {
+            val notices = deviceRepository.update(
+                links = bluetoothWatcher.links(),
+                onRide = activeRide,
+                riding = activeRide,
+            )
+            deviceRepository.keep()
+            deviceSnapshots = deviceRepository.snapshots()
+            notices.forEach { notice ->
+                when (notice) {
+                    is DeviceNoticeEvent.Connected -> {
+                        val percent = notice.device.percent?.let { "battery $it%" }
+                            ?: "no battery sent yet"
+                        onMessage(
+                            "Bluetooth: ${notice.device.known.kind.short.lowercase()} connected, $percent",
+                        )
+                    }
+                    is DeviceNoticeEvent.Disconnected ->
+                        onMessage("Bluetooth: ${notice.count} disconnected")
+                    is DeviceNoticeEvent.Low -> {
+                        deviceNotice.show(notice, hours24 = true)
+                        onMessage(
+                            "Bluetooth: ${notice.device.known.kind.short} " +
+                                "${notice.device.percent}%, charge it soon",
+                        )
+                    }
+                    is DeviceNoticeEvent.Lost -> {
+                        deviceNotice.show(notice, hours24 = true)
+                        onMessage("Bluetooth: ${notice.device.known.kind.short} disconnected")
+                    }
+                    is DeviceNoticeEvent.Say -> {
+                        deviceNotice.show(notice, hours24 = true)
+                        onMessage(
+                            "Bluetooth: ${notice.device.known.kind.short} battery, " +
+                                "${notice.device.percent} percent",
+                        )
+                    }
+                }
+            }
+            delay(if (activeRide) 5_000L else 60_000L)
+            delay(300L)
+        }
+    }
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                tabs.forEachIndexed { index, label ->
+                    NavigationBarItem(
+                        selected = index == tab,
+                        onClick = { tab = index },
+                        icon = { Text(label.take(1)) },
+                        label = { Text(label) },
+                    )
+                }
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Text(
+                tabs[tab],
+                modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+                style = MaterialTheme.typography.headlineMedium,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Text(
+                if (tab == 0) "Plan and start a ride" else "REAutoShare trip companion",
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                color = Color(0xFF9CA4B7),
+                textAlign = TextAlign.Center,
+            )
+            when (tab) {
+                0 -> RideScreen(
+                    active = activeRide,
+                    hasLastRide = rides.isNotEmpty(),
+                    onStart = startRide,
+                    onStop = {
+                        rideStore.stop(0.0)
+                        activeRide = false
+                        historyVersion++
+                        onMessage("Ride ended")
+                    },
+                    onOpenPlan = onOpenPlan,
+                    onMessage = onMessage,
+                    locationAllowed = locationAllowed,
+                )
+                1 -> DashScreen(onMessage, onOpenPlan)
+                2 -> if (selectedDevice == null) {
+                    DevicesScreen(
+                        nearbyAllowed = nearbyAllowed,
+                        onAllowNearby = onAllowNearby,
+                        onBluetoothSettings = onBluetoothSettings,
+                        bluetoothExists = bluetoothExists,
+                        bluetoothOn = bluetoothOn,
+                        deviceSnapshots = deviceSnapshots,
+                        onOpenDevice = { selectedDevice = it },
+                        onMessage = onMessage,
+                    )
+                } else {
+                    val snapshot = deviceSnapshots.firstOrNull { it.id == selectedDevice }
+                    DeviceDetailScreen(
+                        snapshot = snapshot,
+                        onBack = { selectedDevice = null },
+                        onChoose = { id, change ->
+                            deviceRepository.choose(id, change)
+                            deviceSnapshots = deviceRepository.snapshots()
+                        },
+                        onForget = {
+                            val id = selectedDevice
+                            if (id != null && deviceRepository.forget(id)) {
+                                deviceSnapshots = deviceRepository.snapshots()
+                                selectedDevice = null
+                                onMessage("Device forgotten")
+                            } else {
+                                onMessage("A connected device cannot be forgotten")
+                            }
+                        },
+                        onTest = {
+                            if (testSound.play()) onMessage("Test sound played")
+                            else onMessage("The test sound didn't play")
+                        },
+                        onPlayOn = { openPlayOn(context, onMessage) },
+                        onPickApp = { id ->
+                            appPickDevice = id
+                            try {
+                                appPicker.launch(
+                                    Intent(Intent.ACTION_PICK_ACTIVITY)
+                                        .putExtra(
+                                            Intent.EXTRA_INTENT,
+                                            Intent(Intent.ACTION_MAIN)
+                                                .addCategory(Intent.CATEGORY_LAUNCHER),
+                                        )
+                                        .putExtra(Intent.EXTRA_TITLE, "Its maker's app"),
+                                )
+                            } catch (_: ActivityNotFoundException) {
+                                appPickDevice = null
+                                onMessage("This phone can't list its apps here")
+                            }
+                        },
+                        onOpenApp = { id, component ->
+                            if (id == selectedDevice) {
+                                openDeviceApp(
+                                    context,
+                                    ComponentName.unflattenFromString(component),
+                                    onMessage,
+                                )
+                            }
+                        },
+                        onMessage = onMessage,
+                    )
+                }
+                3 -> if (selectedRideId == null) {
+                    RidesScreen(
+                        rides = rides,
+                        units = units,
+                        liveRide = activeRide,
+                        onRecord = startRide,
+                        onOpen = { selectedRideId = it },
+                        trace = historyRepository::points,
+                        onJoin = { chosen ->
+                            if (chosen.size < 2) {
+                                onMessage("Choose at least two rides")
+                                false
+                            } else if (!historyRepository.follows(chosen, rides)) {
+                                onMessage(
+                                    "A ride in between is left out: choose rides that follow each other",
+                                )
+                                false
+                            } else {
+                                val joined = historyRepository.join(chosen)
+                                if (joined == null) {
+                                    onMessage("These rides couldn't be joined")
+                                    false
+                                } else {
+                                    historyVersion++
+                                    onMessage("${joined.parts.size} rides joined into one")
+                                    true
+                                }
+                            }
+                        },
+                    )
+                } else {
+                    val selectedRide = rides.firstOrNull { it.id == selectedRideId }
+                    if (selectedRide == null) {
+                        selectedRideId = null
+                    } else {
+                        RideDetailScreen(
+                            ride = selectedRide,
+                            units = units,
+                            points = historyRepository.points(selectedRide),
+                            costs = costRepository.forRide(selectedRide.id),
+                            onBack = { selectedRideId = null },
+                            onShare = {
+                                onMessage("Ride sharing uses the original ShareSheet and is unavailable")
+                            },
+                            onDelete = {
+                                if (historyRepository.delete(selectedRide)) {
+                                    selectedRideId = null
+                                    historyVersion++
+                                    onMessage("Ride deleted")
+                                }
+                            },
+                        )
+                    }
+                }
+                else -> SettingsScreen(settingsStore, onMessage)
+            }
+            if (externalMessage != null) {
+                Text(
+                    externalMessage,
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RideScreen(
+    active: Boolean,
+    hasLastRide: Boolean,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onOpenPlan: () -> Unit,
+    onMessage: (String) -> Unit,
+    locationAllowed: Boolean,
+) {
+    ScreenList {
+        BrandCard()
+        if (active) {
+            ActionCard("This ride", "Recording") {
+                onMessage("Ride recording is active")
+            }
+            MetricCard("DISTANCE", "0 km", Modifier.fillMaxWidth())
+            OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) {
+                Text("End ride")
+            }
+        } else {
+            ActionCard(
+                "Start here",
+                if (locationAllowed) greeting() else "Allow precise location to start",
+                onStart,
+            )
+            Text(
+                if (locationAllowed) {
+                    "Start your ride when you are ready. GPS begins with the ride."
+                } else {
+                    "REAutoShare uses precise location for speed, rides, and finding the bike's Wi-Fi."
+                },
+                color = Color(0xFF9CA4B7),
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
+        }
+        ActionCard("Ride together", "Start a group ride or join one from a link") {
+            onMessage("Open a group ride link to join")
+        }
+        ActionCard("Rain ahead", "Search a place: the dash shows each turn and the rain on the way") {
+            onOpenPlan()
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard("BATTERY", "Not charging", Modifier.weight(1f))
+            MetricCard("GPS", "Ready", Modifier.weight(1f))
+        }
+        ActionCard("Phone temperature", "Cool enough to ride with the dash on") {
+            onMessage("Phone temperature not known")
+        }
+        if (hasLastRide) {
+            ActionCard("Last ride", "0 km recorded locally") {
+                onMessage("Last ride details")
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrandCard() {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("REAutoShare", style = MaterialTheme.typography.titleLarge)
+            Text("v1.30.1", color = Color(0xFF55D5E8))
+        }
+    }
+}
+
+private fun greeting(): String {
+    val hour = java.time.LocalTime.now().hour
+    return when {
+        hour in 5..11 -> "Good morning"
+        hour in 12..16 -> "Good afternoon"
+        hour in 17..21 -> "Good evening"
+        else -> "Ride safe"
+    }
+}
+
+@Composable
+private fun PlanScreen(
+    externalMessage: String?,
+    onBack: () -> Unit,
+    onImportGpx: () -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    var destination by rememberSaveable { mutableStateOf("") }
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("Back") }
+            Text("Plan a ride", style = MaterialTheme.typography.headlineSmall)
+        }
+        Text(
+            "Search a place, import a route, or open a shared plan.",
+            color = Color(0xFF9CA4B7),
+        )
+        TextField(
+            value = destination,
+            onValueChange = { destination = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Destination") },
+            singleLine = true,
+        )
+        Button(
+            onClick = {
+                if (destination.isBlank()) {
+                    onMessage("Enter a destination")
+                } else {
+                    onMessage("Route search needs a verified routing service")
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Search")
+        }
+        OutlinedButton(onClick = onImportGpx, modifier = Modifier.fillMaxWidth()) {
+            Text("Import GPX route")
+        }
+        if (externalMessage != null) {
+            Text(externalMessage, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun DashScreen(onMessage: (String) -> Unit, onOpenPlan: () -> Unit) {
+    ScreenList {
+        ActionCard("Your dash", "Preview, not connected") {
+            onMessage("Open the connection from Devices")
+        }
+        Button(onClick = { onMessage("Bluetooth pairing is unavailable in offline mode") }) {
+            Text("Set it up in Devices")
+        }
+        ActionCard("Follow the beat", "Moves at its own pace now") {
+            onMessage("Music controls require notification access")
+        }
+        ActionCard("Plan a ride", "Plan a ride to see the rain along your route") {
+            onOpenPlan()
+        }
+        ActionCard("Calls and contacts", "Caller names need music controls") {
+            onMessage("Call and music permissions are required")
+        }
+        ActionCard("Try the joystick", "Press, left, right, and down controls") {
+            onMessage("Joystick hardware is not connected")
+        }
+    }
+}
+
+@Composable
+private fun DevicesScreen(
+    nearbyAllowed: Boolean,
+    onAllowNearby: () -> Unit,
+    onBluetoothSettings: () -> Unit,
+    bluetoothExists: Boolean,
+    bluetoothOn: Boolean,
+    deviceSnapshots: List<DeviceSnapshot>,
+    onOpenDevice: (String) -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    ScreenList {
+        Text("Devices", style = MaterialTheme.typography.titleLarge)
+        if (!nearbyAllowed) {
+            ActionCard(
+                "See your intercom's battery here",
+                "Android will ask to let REAutoShare use Nearby devices. It sees what is connected to this phone, and nothing more.",
+                onAllowNearby,
+            )
+            Button(onClick = onAllowNearby, modifier = Modifier.fillMaxWidth()) {
+                Text("Allow Nearby devices")
+            }
+        } else if (!bluetoothExists) {
+            ActionCard(
+                "This phone has no Bluetooth",
+                "So there are no devices to show.",
+                { onMessage("This phone has no Bluetooth") },
+            )
+        } else if (!bluetoothOn) {
+            ActionCard(
+                "Bluetooth is off",
+                "Turn it on, and your intercom shows here once it connects.",
+                onBluetoothSettings,
+            )
+            Button(onClick = onBluetoothSettings, modifier = Modifier.fillMaxWidth()) {
+                Text("Open Bluetooth settings")
+            }
+        } else {
+            ActionCard("This phone", "Runs the dash") {
+                onMessage("Phone battery is not available yet")
+            }
+            ActionCard("Bike's dash", "Not connected") {
+                onMessage("No bike dash connected")
+            }
+            if (deviceSnapshots.isEmpty()) {
+                ActionCard("No intercom connected", "Switch your intercom on") {
+                    onBluetoothSettings()
+                }
+            } else {
+                deviceSnapshots.forEach { device ->
+                    val state = when {
+                        device.connected -> {
+                            val battery = device.percent?.let { "$it%" } ?: "No battery sent yet"
+                            "${device.known.kind.short} · $battery"
+                        }
+                        device.lost -> "Disconnected"
+                        else -> "Not connected"
+                    }
+                    ActionCard(device.name, state) {
+                        onOpenDevice(device.id)
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = { onMessage("Only already-connected devices are observed") },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Refresh connected devices")
+            }
+        }
+        ActionCard("Phone services", "Location, calls, and notifications") {
+            onMessage("Permission setup is required")
+        }
+    }
+}
+
+@Composable
+private fun DeviceDetailScreen(
+    snapshot: DeviceSnapshot?,
+    onBack: () -> Unit,
+    onChoose: (String, (DeviceChoiceState) -> DeviceChoiceState) -> Unit,
+    onForget: () -> Unit,
+    onTest: () -> Unit,
+    onPlayOn: () -> Unit,
+    onPickApp: (String) -> Unit,
+    onOpenApp: (String, String) -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    ScreenList {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("Back") }
+            Text(snapshot?.name ?: "Device", style = MaterialTheme.typography.titleLarge)
+        }
+        Text("Warn me at", style = MaterialTheme.typography.titleMedium)
+        listOf("10%", "20%", "30%", "Off").forEach { threshold ->
+            ActionCard("Warn me at", threshold) {
+                onChoose(snapshot?.id.orEmpty()) {
+                    it.copy(warnAt = threshold.removeSuffix("%").toIntOrNull() ?: 0)
+                }
+            }
+        }
+        ToggleCard(
+            title = "Show on the dash",
+            subtitle = "In Devices, on the menu and in warnings.",
+            checked = snapshot?.known?.choice?.onDash == true,
+            onToggle = {
+                onChoose(snapshot?.id.orEmpty()) { it.copy(onDash = !it.onDash) }
+            },
+        )
+        ToggleCard(
+            title = "Tell me if it drops off",
+            subtitle = "Only while riding, after 10 seconds.",
+            checked = snapshot?.known?.choice?.tellLost
+                ?: snapshot?.known?.sound
+                ?: false,
+            onToggle = {
+                onChoose(snapshot?.id.orEmpty()) {
+                    it.copy(tellLost = !(it.tellLost ?: snapshot?.known?.sound ?: false))
+                }
+            },
+        )
+        ToggleCard(
+            title = "Say its battery",
+            subtitle = "In your helmet, when a ride starts.",
+            checked = snapshot?.known?.choice?.sayBattery == true,
+            onToggle = {
+                onChoose(snapshot?.id.orEmpty()) { it.copy(sayBattery = !it.sayBattery) }
+            },
+        )
+        if (snapshot?.connected == true) {
+            ActionCard("Test sound", "Check the connected device", onTest)
+            ActionCard("Play on", "Use this device for dash audio", onPlayOn)
+        }
+        ActionCard(
+            "Open its app",
+            if (snapshot?.known?.choice?.app.isNullOrBlank()) {
+                "Choose the maker's app once"
+            } else {
+                "The app you chose"
+            },
+        ) {
+            val id = snapshot?.id
+            val app = snapshot?.known?.choice?.app
+            if (id != null && app.isNullOrBlank()) onPickApp(id)
+            else if (id != null && app != null) onOpenApp(id, app)
+        }
+        if (!snapshot?.known?.choice?.app.isNullOrBlank()) {
+            ActionCard("Choose another app", "For this device") {
+                snapshot?.id?.let(onPickApp)
+            }
+        }
+        OutlinedButton(onClick = onForget, modifier = Modifier.fillMaxWidth()) {
+            Text("Forget device")
+        }
+    }
+}
+
+private fun nearbyDevicesAllowed(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT < 31) {
+        true
+    } else {
+        context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private fun locationPermissionGranted(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT < 23) {
+        true
+    } else {
+        context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private fun gpsIsOn(context: Context): Boolean {
+    val locationManager = context.getSystemService(android.location.LocationManager::class.java)
+        ?: return false
+    return try {
+        locationManager.allProviders.contains("gps") &&
+            locationManager.isProviderEnabled("gps")
+    } catch (_: SecurityException) {
+        false
+    }
+}
+
+private fun openBluetoothSettings(context: Context, onMessage: (String) -> Unit) {
+    try {
+        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+    } catch (_: ActivityNotFoundException) {
+        onMessage("Bluetooth settings are unavailable on this phone")
+    }
+}
+
+private fun openPlayOn(context: Context, onMessage: (String) -> Unit) {
+    if (Build.VERSION.SDK_INT >= 34) {
+        try {
+            if (android.media.MediaRouter2.getInstance(context).showSystemOutputSwitcher()) {
+                return
+            }
+        } catch (_: RuntimeException) {
+            // Fall through to the original Bluetooth settings fallback.
+        }
+    }
+    openBluetoothSettings(context, onMessage)
+}
+
+private fun openDeviceApp(
+    context: Context,
+    component: ComponentName?,
+    onMessage: (String) -> Unit,
+) {
+    if (component == null) {
+        onMessage("That app can't be opened from here")
+        return
+    }
+    try {
+        context.startActivity(
+            Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(component)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    } catch (_: ActivityNotFoundException) {
+        onMessage("That app isn't on this phone any more")
+    } catch (_: SecurityException) {
+        onMessage("That app can't be opened from here")
+    }
+}
+
+private fun openAppDetails(context: Context, onMessage: (String) -> Unit) {
+    try {
+        context.startActivity(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            ),
+        )
+    } catch (_: ActivityNotFoundException) {
+        onMessage("Android's settings couldn't be opened")
+    }
+}
+
+@Composable
+private fun RidesScreen(
+    rides: List<RideHistoryRecord>,
+    units: String,
+    liveRide: Boolean,
+    onRecord: () -> Unit,
+    onOpen: (Long) -> Unit,
+    trace: (RideHistoryRecord) -> List<RideTrackPoint>,
+    onJoin: (Set<Long>) -> Boolean,
+) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var chosen by rememberSaveable { mutableStateOf(emptySet<Long>()) }
+    val sortedRides = rides.sortedByDescending { it.id }
+    ScreenList {
+        if (rides.isEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        if (liveRide) "Your first ride is being recorded" else "No rides yet",
+                        style = MaterialTheme.typography.titleLarge,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        "Your route, speed and distance appear here. They stay on this phone.",
+                        color = Color(0xFF9CA4B7),
+                        textAlign = TextAlign.Center,
+                    )
+                    if (!liveRide) {
+                        Button(onClick = onRecord) { Text("Record a ride") }
+                    }
+                }
+            }
+        } else {
+            if (choosing) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("${chosen.size} chosen", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Tap the rides that follow it, then Join.",
+                            color = Color(0xFF9CA4B7),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                if (onJoin(chosen)) {
+                                    choosing = false
+                                    chosen = emptySet()
+                                }
+                            }) { Text("Join") }
+                            OutlinedButton(
+                                onClick = {
+                                    choosing = false
+                                    chosen = emptySet()
+                                },
+                            ) { Text("Cancel") }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Your rides", style = MaterialTheme.typography.titleLarge)
+                    if (rides.size >= 2) {
+                        TextButton(onClick = { choosing = true }) {
+                            Text("Choose rides to join")
+                        }
+                    }
+                }
+            }
+            RideTotals(sortedRides, units)
+            sortedRides.forEach { ride ->
+                val isChosen = ride.id in chosen
+                RideHistoryCard(
+                    ride = ride,
+                    units = units,
+                    points = trace(ride),
+                    choosing = choosing,
+                    chosen = isChosen,
+                    onClick = {
+                        if (choosing) {
+                            chosen = if (isChosen) chosen - ride.id else chosen + ride.id
+                        } else {
+                            onOpen(ride.id)
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RideTotals(rides: List<RideHistoryRecord>, units: String) {
+    val distance = rides.sumOf { it.distanceMeters }
+    val moving = rides.sumOf { it.movingMillis }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                formatRideDistance(distance, units),
+                style = MaterialTheme.typography.headlineMedium,
+            )
+            Text(if (units == "mi") "miles" else "kilometres", color = Color(0xFF9CA4B7))
+            Text(
+                "${rides.size} ${if (rides.size == 1) "ride" else "rides"}, " +
+                    "${formatRideDuration(moving)} on the move",
+                color = Color(0xFF9CA4B7),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RideHistoryCard(
+    ride: RideHistoryRecord,
+    units: String,
+    points: List<RideTrackPoint>,
+    choosing: Boolean,
+    chosen: Boolean,
+    onClick: () -> Unit,
+) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            RideTrace(points, Modifier.fillMaxWidth().height(84.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "${rideDayText(ride.startMillis)}, ${rideTimeText(ride.startMillis)}",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        "${formatRideDistance(ride.distanceMeters, units)} " +
+                            "${if (units == "mi") "mi" else "km"} · " +
+                            "${formatRideDuration(ride.movingMillis)} on the move",
+                        color = Color(0xFF9CA4B7),
+                    )
+                }
+                if (choosing) {
+                    Text(
+                        if (chosen) "Leave it out" else "Choose it",
+                        color = if (chosen) MaterialTheme.colorScheme.primary
+                        else Color(0xFF9CA4B7),
+                        modifier = Modifier.padding(start = 12.dp),
+                    )
+                } else {
+                    Text("Open the ride", color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Text(
+                    "${formatRideDistance(ride.distanceMeters, units)} " +
+                        "${if (units == "mi") "mi" else "km"}",
+                    color = Color(0xFF9CA4B7),
+                )
+                Text(
+                    "${formatRideSpeed(ride.averageSpeedMetersPerSecond, units)} " +
+                        "${if (units == "mi") "mph" else "km/h"} average",
+                    color = Color(0xFF9CA4B7),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RideDetailScreen(
+    ride: RideHistoryRecord,
+    units: String,
+    points: List<RideTrackPoint>,
+    costs: List<com.siva.reautoshare.ride.RideCostRecord>,
+    onBack: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    ScreenList {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onBack) { Text("Back") }
+            Column(Modifier.weight(1f)) {
+                Text(rideDayText(ride.startMillis), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    rideTimesText(ride.startMillis, ride.endMillis),
+                    color = Color(0xFF9CA4B7),
+                )
+            }
+            TextButton(onClick = onShare) { Text("Share") }
+        }
+        RideTrace(points, Modifier.fillMaxWidth().height(180.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard(
+                "DISTANCE",
+                "${formatRideDistance(ride.distanceMeters, units)} ${if (units == "mi") "mi" else "km"}",
+                Modifier.weight(1f),
+            )
+            MetricCard(
+                "AVERAGE",
+                "${formatRideSpeed(ride.averageSpeedMetersPerSecond, units)} " +
+                    if (units == "mi") "mph" else "km/h",
+                Modifier.weight(1f),
+            )
+        }
+        Text(
+            "${formatRideDuration(ride.movingMillis)} on the move",
+            color = Color(0xFF9CA4B7),
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Center,
+        )
+        if (costs.isNotEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("Costs", style = MaterialTheme.typography.titleMedium)
+                    costs.forEach { cost ->
+                        Text(
+                            "${cost.kind}: ${"%.2f".format(cost.share)}",
+                            color = Color(0xFF9CA4B7),
+                        )
+                    }
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = { confirmDelete = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Delete") }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this ride?") },
+            text = { Text("Its route and figures will be gone for good.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RideTrace(
+    points: List<com.siva.reautoshare.ride.RideTrackPoint>,
+    modifier: Modifier,
+) {
+    Canvas(modifier) {
+        if (points.size < 2) return@Canvas
+        val minLatitude = points.minOf { it.latitude }
+        val maxLatitude = points.maxOf { it.latitude }
+        val minLongitude = points.minOf { it.longitude }
+        val maxLongitude = points.maxOf { it.longitude }
+        val latRange = (maxLatitude - minLatitude).takeIf { it > 0.0 } ?: 1.0
+        val lonRange = (maxLongitude - minLongitude).takeIf { it > 0.0 } ?: 1.0
+        points.zipWithNext().forEach { (from, to) ->
+            drawLine(
+                color = Color(0xFF55D5E8),
+                start = androidx.compose.ui.geometry.Offset(
+                    ((from.longitude - minLongitude) / lonRange * size.width).toFloat(),
+                    (size.height - (from.latitude - minLatitude) / latRange * size.height).toFloat(),
+                ),
+                end = androidx.compose.ui.geometry.Offset(
+                    ((to.longitude - minLongitude) / lonRange * size.width).toFloat(),
+                    (size.height - (to.latitude - minLatitude) / latRange * size.height).toFloat(),
+                ),
+                strokeWidth = 4f,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+private fun rideDayText(millis: Long): String {
+    val day = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+    val today = LocalDate.now()
+    return when {
+        day == today -> "Today"
+        day == today.minusDays(1) -> "Yesterday"
+        else -> day.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+    }
+}
+
+private fun rideTimeText(millis: Long): String =
+    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
+
+private fun rideTimesText(startMillis: Long, endMillis: Long): String {
+    val start = Instant.ofEpochMilli(startMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+    val end = Instant.ofEpochMilli(endMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+    return if (start == end) {
+        "${rideTimeText(startMillis)} to ${rideTimeText(endMillis)}"
+    } else {
+        "${rideTimeText(startMillis)} to ${rideDayText(endMillis)}, ${rideTimeText(endMillis)}"
+    }
+}
+
+@Composable
+private fun SettingsScreen(settingsStore: LocalSettingsStore, onMessage: (String) -> Unit) {
+    var units by rememberSaveable { mutableStateOf(settingsStore.units()) }
+    var calmMotion by rememberSaveable { mutableStateOf(settingsStore.calmMotion()) }
+    var recordWithDash by rememberSaveable { mutableStateOf(settingsStore.recordWithDash()) }
+    var autoConnect by rememberSaveable { mutableStateOf(settingsStore.autoConnect()) }
+    ScreenList {
+        SettingCard("Motorcycle", settingsStore.bikeName())
+        SettingCard("Units", if (units == "km") "Kilometres (km/h)" else "Miles (mph)") {
+            units = if (units == "km") "mi" else "km"
+            settingsStore.setUnits(units)
+        }
+        ToggleCard(
+            title = "Record rides automatically",
+            subtitle = "While the dash is connected.",
+            checked = recordWithDash,
+        ) {
+            recordWithDash = !recordWithDash
+            settingsStore.setRecordWithDash(recordWithDash)
+        }
+        ToggleCard(
+            title = "Calm motion",
+            subtitle = "Holds the moving scenes still.",
+            checked = calmMotion,
+        ) {
+            calmMotion = !calmMotion
+            settingsStore.setCalmMotion(calmMotion)
+        }
+        ToggleCard(
+            title = "Connect by itself",
+            subtitle = "When the key comes on.",
+            checked = autoConnect,
+        ) {
+            autoConnect = !autoConnect
+            settingsStore.setAutoConnect(autoConnect)
+        }
+        SettingCard("Permissions", "Location, notifications, and devices") {
+            onMessage("Permission setup is required")
+        }
+        SettingCard("About", "REAutoShare 1.30.1 recreation") { onMessage("Version 1.30.1") }
+    }
+}
+
+@Composable
+private fun SettingCard(title: String, subtitle: String, onClick: () -> Unit = {}) {
+    ActionCard(title, subtitle, onClick)
+}
+
+@Composable
+private fun ToggleCard(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+) {
+    Card(onClick = onToggle, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text(subtitle, color = Color(0xFF9CA4B7))
+            }
+            Text(if (checked) "On" else "Off", color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun ScreenList(content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Spacer(Modifier.height(12.dp))
+        content()
+    }
+}
+
+@Composable
+private fun ActionCard(title: String, subtitle: String, onClick: () -> Unit) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(subtitle, color = Color(0xFF9CA4B7))
+        }
+    }
+}
+
+@Composable
+private fun ChoiceCard(title: String, selected: Boolean, onClick: () -> Unit) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+            if (selected) {
+                Spacer(Modifier.weight(1f))
+                Text("Selected", color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricCard(label: String, value: String, modifier: Modifier) {
+    Card(modifier = modifier) {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(value, style = MaterialTheme.typography.titleLarge)
+            Text(label, color = Color(0xFF9CA4B7), style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}

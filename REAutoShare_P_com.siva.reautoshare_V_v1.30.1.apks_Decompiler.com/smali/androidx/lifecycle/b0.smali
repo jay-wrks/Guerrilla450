@@ -1,0 +1,9 @@
+###### Class androidx.lifecycle.b0 (androidx.lifecycle.b0)
+.class public interface abstract Landroidx/lifecycle/b0;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+
+# virtual methods
+.method public abstract getViewModelStore()Landroidx/lifecycle/a0;
+.end method

@@ -1,0 +1,57 @@
+###### Class p046l2.a (l2.a)
+.class public final Ll2/a;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+# interfaces
+.implements LF1/L;
+
+
+# instance fields
+.field public final a:I
+
+.field public final b:Ljava/lang/String;
+
+
+# direct methods
+.method public constructor <init>(ILjava/lang/String;)V
+    .registers 3
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    iput p1, p0, Ll2/a;->a:I
+
+    iput-object p2, p0, Ll2/a;->b:Ljava/lang/String;
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public final toString()Ljava/lang/String;
+    .registers 3
+
+    new-instance v0, Ljava/lang/StringBuilder;
+
+    const-string v1, "Ait(controlCode="
+
+    invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+
+    iget v1, p0, Ll2/a;->a:I
+
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    const-string v1, ",url="
+
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    iget-object p0, p0, Ll2/a;->b:Ljava/lang/String;
+
+    const-string v1, ")"
+
+    invoke-static {v0, p0, v1}, LU1/H;->o(Ljava/lang/StringBuilder;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object p0
+
+    return-object p0
+.end method

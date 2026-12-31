@@ -1,0 +1,22 @@
+###### Class k.Q (k.Q)
+.class public abstract Lk/Q;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+
+# static fields
+.field public static final synthetic a:I
+
+
+# direct methods
+.method static constructor <clinit>()V
+    .registers 2
+
+    new-instance v0, Lk/J;
+
+    const/4 v1, 0x0
+
+    invoke-direct {v0, v1}, Lk/J;-><init>(I)V
+
+    return-void
+.end method

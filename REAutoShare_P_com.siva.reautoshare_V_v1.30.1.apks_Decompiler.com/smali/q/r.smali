@@ -1,0 +1,22 @@
+###### Class p065q.r (q.r)
+.class public final Lq/r;
+.super Lq/v;
+.source "SourceFile"
+
+
+# static fields
+.field public static final a:Lq/r;
+
+
+# direct methods
+.method static constructor <clinit>()V
+    .registers 1
+
+    new-instance v0, Lq/r;
+
+    invoke-direct {v0}, Ljava/lang/Object;-><init>()V
+
+    sput-object v0, Lq/r;->a:Lq/r;
+
+    return-void
+.end method

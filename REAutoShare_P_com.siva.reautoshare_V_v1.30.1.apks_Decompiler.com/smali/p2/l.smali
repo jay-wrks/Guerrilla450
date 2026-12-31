@@ -1,0 +1,156 @@
+###### Class p063p2.l (p2.l)
+.class public final Lp2/l;
+.super Lp2/i;
+.source "SourceFile"
+
+
+# instance fields
+.field public final b:I
+
+.field public final c:I
+
+.field public final d:I
+
+.field public final e:[I
+
+.field public final f:[I
+
+
+# direct methods
+.method public constructor <init>(III[I[I)V
+    .registers 7
+
+    const-string v0, "MLLT"
+
+    invoke-direct {p0, v0}, Lp2/i;-><init>(Ljava/lang/String;)V
+
+    iput p1, p0, Lp2/l;->b:I
+
+    iput p2, p0, Lp2/l;->c:I
+
+    iput p3, p0, Lp2/l;->d:I
+
+    iput-object p4, p0, Lp2/l;->e:[I
+
+    iput-object p5, p0, Lp2/l;->f:[I
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public final equals(Ljava/lang/Object;)Z
+    .registers 6
+
+    const/4 v0, 0x1
+
+    if-ne p0, p1, :cond_4
+
+    return v0
+
+    :cond_4
+    const/4 v1, 0x0
+
+    if-eqz p1, :cond_39
+
+    invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+
+    move-result-object v2
+
+    const-class v3, Lp2/l;
+
+    if-eq v3, v2, :cond_10
+
+    goto :goto_39
+
+    :cond_10
+    check-cast p1, Lp2/l;
+
+    iget v2, p0, Lp2/l;->b:I
+
+    iget v3, p1, Lp2/l;->b:I
+
+    if-ne v2, v3, :cond_39
+
+    iget v2, p0, Lp2/l;->c:I
+
+    iget v3, p1, Lp2/l;->c:I
+
+    if-ne v2, v3, :cond_39
+
+    iget v2, p0, Lp2/l;->d:I
+
+    iget v3, p1, Lp2/l;->d:I
+
+    if-ne v2, v3, :cond_39
+
+    iget-object v2, p0, Lp2/l;->e:[I
+
+    iget-object v3, p1, Lp2/l;->e:[I
+
+    invoke-static {v2, v3}, Ljava/util/Arrays;->equals([I[I)Z
+
+    move-result v2
+
+    if-eqz v2, :cond_39
+
+    iget-object p0, p0, Lp2/l;->f:[I
+
+    iget-object p1, p1, Lp2/l;->f:[I
+
+    invoke-static {p0, p1}, Ljava/util/Arrays;->equals([I[I)Z
+
+    move-result p0
+
+    if-eqz p0, :cond_39
+
+    return v0
+
+    :cond_39
+    :goto_39
+    return v1
+.end method
+
+.method public final hashCode()I
+    .registers 3
+
+    const/16 v0, 0x20f
+
+    iget v1, p0, Lp2/l;->b:I
+
+    add-int/2addr v0, v1
+
+    mul-int/lit8 v0, v0, 0x1f
+
+    iget v1, p0, Lp2/l;->c:I
+
+    add-int/2addr v0, v1
+
+    mul-int/lit8 v0, v0, 0x1f
+
+    iget v1, p0, Lp2/l;->d:I
+
+    add-int/2addr v0, v1
+
+    mul-int/lit8 v0, v0, 0x1f
+
+    iget-object v1, p0, Lp2/l;->e:[I
+
+    invoke-static {v1}, Ljava/util/Arrays;->hashCode([I)I
+
+    move-result v1
+
+    add-int/2addr v1, v0
+
+    mul-int/lit8 v1, v1, 0x1f
+
+    iget-object p0, p0, Lp2/l;->f:[I
+
+    invoke-static {p0}, Ljava/util/Arrays;->hashCode([I)I
+
+    move-result p0
+
+    add-int/2addr p0, v1
+
+    return p0
+.end method

@@ -1,0 +1,56 @@
+###### Class p088w.y (w.y)
+.class public final Lw/y;
+.super LL3/c;
+.source "SourceFile"
+
+
+# instance fields
+.field public j:Lw/A;
+
+.field public k:Lo/i0;
+
+.field public l:LT3/e;
+
+.field public synthetic m:Ljava/lang/Object;
+
+.field public final synthetic n:Lw/A;
+
+.field public o:I
+
+
+# direct methods
+.method public constructor <init>(Lw/A;LL3/c;)V
+    .registers 3
+
+    iput-object p1, p0, Lw/y;->n:Lw/A;
+
+    invoke-direct {p0, p2}, LL3/c;-><init>(LJ3/c;)V
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public final invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
+    .registers 3
+
+    iput-object p1, p0, Lw/y;->m:Ljava/lang/Object;
+
+    iget p1, p0, Lw/y;->o:I
+
+    const/high16 v0, -0x80000000
+
+    or-int/2addr p1, v0
+
+    iput p1, p0, Lw/y;->o:I
+
+    iget-object p1, p0, Lw/y;->n:Lw/A;
+
+    const/4 v0, 0x0
+
+    invoke-virtual {p1, v0, v0, p0}, Lw/A;->e(Lo/i0;LT3/e;LL3/c;)Ljava/lang/Object;
+
+    move-result-object p0
+
+    return-object p0
+.end method
