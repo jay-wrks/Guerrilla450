@@ -363,8 +363,12 @@ Concrete blockers:
   DashPainter/Canvas owner, which is absent from the active recreation. No
   fake image source was added. The recreation now has
   `DashPictureEncoder.kt` plus a live-state Canvas source wired after
-  `PICTURE_OPEN`; exact original DashPainter visual parity and hardware
-  transfer remain unverified.
+  `PICTURE_OPEN`; the recoverable classic speed/gauge layout and colors are
+  now matched, while full multi-view DashPainter parity and hardware transfer
+  remain unverified.
+- Encoder candidate failures now release allocated codec/surface resources,
+  callback failures and five-second output stalls stop the producer
+  visibly, and cancellation closes the codec/surface/worker lifecycle.
 - The Wi-Fi password uses the original AndroidKeyStore-backed format; locked
   saved-bike reconnect remains unavailable only when the sealed password
   cannot be opened.

@@ -3,7 +3,9 @@ package com.siva.reautoshare.platform
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import com.siva.reautoshare.ride.LiveRideSnapshot
+import java.time.LocalTime
 import java.util.Locale
 
 /**
@@ -28,45 +30,66 @@ class LiveDashPictureSource {
             typeface = android.graphics.Typeface.create("sans", android.graphics.Typeface.NORMAL)
         }
         canvas.drawColor(Color.rgb(5, 6, 13))
-        paint.color = Color.rgb(254, 240, 220)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 12f
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.color = Color.rgb(38, 44, 77)
+        canvas.drawArc(RectF(131f, 18f, 395f, 282f), 135f, 270f, false, paint)
+        paint.style = Paint.Style.FILL
         paint.textAlign = Paint.Align.CENTER
-        paint.textSize = 24f
-        canvas.drawText("REAutoShare", 263f, 38f, paint)
-        paint.textSize = 64f
-        canvas.drawText(
-            if (current.liveRide.gps) {
+        if (current.liveRide.gps) {
+            paint.color = Color.rgb(245, 247, 255)
+            paint.textSize = 64f
+            canvas.drawText(
                 String.format(
                     Locale.ROOT,
                     "%.0f",
                     current.liveRide.speedMetersPerSecond * 3.6f,
-                )
-            } else {
-                "--"
-            },
-            263f,
-            132f,
-            paint,
-        )
-        paint.textSize = 18f
-        canvas.drawText("km/h", 263f, 158f, paint)
-        paint.textAlign = Paint.Align.LEFT
-        paint.color = Color.rgb(156, 164, 183)
+                ),
+                263f,
+                122f,
+                paint,
+            )
+            paint.textSize = 24f
+            paint.color = Color.rgb(180, 188, 218)
+            canvas.drawText("km/h", 263f, 154f, paint)
+        }
+        paint.textSize = 15f
         canvas.drawText(
-            String.format(
-                Locale.ROOT,
-                "Distance %.1f km",
-                current.liveRide.distanceMeters / 1000.0,
-            ),
-            32f,
-            218f,
+            LocalTime.now().toString().take(5),
+            263f,
+            74f,
             paint,
         )
+        if (!current.liveRide.gps) {
+            paint.textSize = 34f
+            paint.color = Color.rgb(245, 247, 255)
+            canvas.drawText("Finding", 263f, 148f, paint)
+            canvas.drawText("GPS", 263f, 186f, paint)
+        } else {
+            paint.textAlign = Paint.Align.CENTER
+            paint.textSize = 25f
+            paint.color = Color.rgb(44, 229, 255)
+            canvas.drawText(
+                String.format(
+                    Locale.ROOT,
+                    "%.1f km",
+                    current.liveRide.distanceMeters / 1000.0,
+                ),
+                263f,
+                262f,
+                paint,
+            )
+        }
         val song = current.music.title?.let { title ->
             current.music.artist?.let { artist -> "$title · $artist" } ?: title
-        } ?: "No song metadata"
-        canvas.drawText(song, 32f, 250f, paint)
-        paint.textAlign = Paint.Align.RIGHT
-        canvas.drawText(current.protocol.phase.name, 494f, 282f, paint)
+        }
+        if (song != null) {
+            paint.textAlign = Paint.Align.LEFT
+            paint.textSize = 15f
+            paint.color = Color.rgb(180, 188, 218)
+            canvas.drawText(song.take(42), 24f, 288f, paint)
+        }
     }
 
     private data class State(

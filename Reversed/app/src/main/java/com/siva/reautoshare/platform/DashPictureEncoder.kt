@@ -24,6 +24,10 @@ class DashPictureEncoder(
     private val drawn = ArrayDeque<Drawn>()
     private val lock = Any()
     private var closed = false
+    @Volatile
+    private var failure: Throwable? = null
+    @Volatile
+    private var lastOutputNanos = 0L
     private lateinit var codec: MediaCodec
     private lateinit var surface: android.view.Surface
 
@@ -33,6 +37,12 @@ class DashPictureEncoder(
 
     fun draw() {
         check(!closed) { "The dash encoder is closed" }
+        failure?.let { throw IllegalStateException("The dash encoder failed", it) }
+        if (lastOutputNanos != 0L &&
+            System.nanoTime() - lastOutputNanos > OUTPUT_STALL_NANOS
+        ) {
+            throw IllegalStateException("The dash encoder stopped producing frames")
+        }
         val started = System.nanoTime()
         val canvas = surface.lockHardwareCanvas()
         try {
@@ -64,8 +74,7 @@ class DashPictureEncoder(
             override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) = Unit
 
             override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
-                // The output callback will stop producing frames; the caller
-                // observes the failure when the encoder is closed/recreated.
+                failure = e
             }
 
             override fun onOutputBufferAvailable(
@@ -85,6 +94,7 @@ class DashPictureEncoder(
                     duplicate.limit(info.offset + info.size)
                     duplicate.get(bytes)
                     codec.releaseOutputBuffer(index, false)
+                    lastOutputNanos = System.nanoTime()
                     onEncoded(
                         EncodedFrame(
                             data = bytes,
@@ -107,14 +117,19 @@ class DashPictureEncoder(
                 !info.supportedTypes.any { it.equals("video/avc", ignoreCase = true) }
             ) continue
             for (ask in Ask.entries) {
+                var candidate: MediaCodec? = null
+                var input: android.view.Surface? = null
                 try {
-                    val candidate = MediaCodec.createByCodecName(info.name)
-                    candidate.setCallback(callback, handler)
-                    candidate.configure(format(ask), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    val input = candidate.createInputSurface()
-                    candidate.start()
-                    codec = candidate
-                    surface = input
+                    val selected = MediaCodec.createByCodecName(info.name)
+                    candidate = selected
+                    selected.setCallback(callback, handler)
+                    selected.configure(format(ask), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    input = selected.createInputSurface()
+                    selected.start()
+                    codec = selected
+                    surface = input!!
+                    candidate = null
+                    input = null
                     return
                 } catch (failure: IOException) {
                     lastFailure = failure
@@ -122,6 +137,9 @@ class DashPictureEncoder(
                     lastFailure = failure
                 } catch (failure: IllegalStateException) {
                     lastFailure = failure
+                } finally {
+                    runCatching { input?.release() }
+                    runCatching { candidate?.release() }
                 }
             }
         }
@@ -171,5 +189,9 @@ class DashPictureEncoder(
         fps <= 4 -> 205_000
         fps <= 8 -> 350_000
         else -> 450_000
+    }
+
+    private companion object {
+        const val OUTPUT_STALL_NANOS = 5_000_000_000L
     }
 }

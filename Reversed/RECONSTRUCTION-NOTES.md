@@ -276,6 +276,13 @@ recorder/media/protocol state. It is connected to `DashProtocolClient` after
 being treated as failed pictures. This is a source-backed equivalent
 producer, not a claim of exact `DashPainter` visual parity.
 
+The live Canvas source now follows the recoverable classic `DashPainter`
+speed layout: original 526x300 coordinates, dark background, gauge arc,
+Finding GPS state, speed/unit placement, clock placement, cyan distance line,
+and source-backed song text. The encoder releases failed candidate codecs and
+surfaces, surfaces callback failures/stalled output to the active flow, and
+closes resources on cancellation.
+
 ## Active live dashboard path
 
 - **Direct current-project trace:** `MainActivity.kt` calls

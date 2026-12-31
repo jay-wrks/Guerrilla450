@@ -382,6 +382,8 @@ private fun MainNavigation(
                         encoder.draw()
                         delay(250L)
                     }
+                } catch (_: IllegalStateException) {
+                    onMessage("The dash picture encoder stopped")
                 } finally {
                     encoder.close()
                 }
