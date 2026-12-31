@@ -58,6 +58,8 @@ import com.siva.reautoshare.platform.BikeConnectionSnapshot
 import com.siva.reautoshare.platform.DashProtocolClient
 import com.siva.reautoshare.platform.DashProtocolPhase
 import com.siva.reautoshare.platform.DashProtocolSnapshot
+import com.siva.reautoshare.platform.DashPictureEncoder
+import com.siva.reautoshare.platform.LiveDashPictureSource
 import com.siva.reautoshare.platform.NearbyBikeWifi
 import com.siva.reautoshare.platform.DeviceChoiceState
 import com.siva.reautoshare.platform.DeviceRepository
@@ -275,6 +277,7 @@ private fun MainNavigation(
     val liveDashState = remember { LiveDashState(context) }
     val bikeConnectionController = remember { BikeConnectionController(context) }
     val dashProtocol = remember { DashProtocolClient(context) }
+    val dashPictureSource = remember { LiveDashPictureSource() }
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
     val settingsStore = remember { LocalSettingsStore(context) }
@@ -345,7 +348,44 @@ private fun MainNavigation(
             }
             dashProtocolState = dashProtocol.snapshot()
             music = liveDashState.music()
+            dashPictureSource.update(liveRide, music, dashProtocolState)
             delay(500L)
+        }
+    }
+    val pictureFlowActive = dashProtocolState.phase == DashProtocolPhase.PICTURE_OPEN ||
+        dashProtocolState.phase == DashProtocolPhase.PICTURE_PENDING ||
+        dashProtocolState.phase == DashProtocolPhase.PICTURE_PARTIAL
+    LaunchedEffect(pictureFlowActive) {
+        if (pictureFlowActive) {
+            val encoder = runCatching {
+                DashPictureEncoder(
+                    picturesPerSecond = 4,
+                    source = dashPictureSource::draw,
+                    onEncoded = { frame ->
+                        dashProtocol.sendPicture(frame)
+                    },
+                )
+            }.getOrElse {
+                onMessage("This phone can't make video the dash understands")
+                null
+            }
+            if (encoder != null) {
+                try {
+                    while (isActive) {
+                        val phase = dashProtocol.snapshot().phase
+                        if (phase != DashProtocolPhase.PICTURE_OPEN &&
+                            phase != DashProtocolPhase.PICTURE_PENDING &&
+                            phase != DashProtocolPhase.PICTURE_PARTIAL
+                        ) {
+                            break
+                        }
+                        encoder.draw()
+                        delay(250L)
+                    }
+                } finally {
+                    encoder.close()
+                }
+            }
         }
     }
     LaunchedEffect(bikeConnectionController) {

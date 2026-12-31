@@ -1,0 +1,175 @@
+package com.siva.reautoshare.platform
+
+import android.graphics.Canvas
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import java.io.IOException
+import java.nio.ByteBuffer
+
+/**
+ * MediaCodec AVC producer matching the original PictureEncoder contract.
+ * The caller supplies the active dash-state Canvas source.
+ */
+class DashPictureEncoder(
+    private val picturesPerSecond: Int,
+    private val source: (Canvas) -> Unit,
+    private val onEncoded: (EncodedFrame) -> Unit,
+) : AutoCloseable {
+    private val worker = HandlerThread("dash-encoder").also { it.start() }
+    private val drawn = ArrayDeque<Drawn>()
+    private val lock = Any()
+    private var closed = false
+    private lateinit var codec: MediaCodec
+    private lateinit var surface: android.view.Surface
+
+    init {
+        startCodec()
+    }
+
+    fun draw() {
+        check(!closed) { "The dash encoder is closed" }
+        val started = System.nanoTime()
+        val canvas = surface.lockHardwareCanvas()
+        try {
+            source(canvas)
+            surface.unlockCanvasAndPost(canvas)
+            synchronized(lock) {
+                drawn.addLast(Drawn(started, System.nanoTime() / 1000L))
+                while (drawn.size > 120) drawn.removeFirst()
+            }
+        } catch (throwable: Throwable) {
+            surface.unlockCanvasAndPost(canvas)
+            throw throwable
+        }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        runCatching { codec.stop() }
+        runCatching { codec.release() }
+        runCatching { surface.release() }
+        worker.quitSafely()
+    }
+
+    private fun startCodec() {
+        val callback = object : MediaCodec.Callback() {
+            override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
+
+            override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) = Unit
+
+            override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
+                // The output callback will stop producing frames; the caller
+                // observes the failure when the encoder is closed/recreated.
+            }
+
+            override fun onOutputBufferAvailable(
+                codec: MediaCodec,
+                index: Int,
+                info: MediaCodec.BufferInfo,
+            ) {
+                try {
+                    val output = codec.getOutputBuffer(index)
+                    if (output == null || info.size == 0 || closed) {
+                        codec.releaseOutputBuffer(index, false)
+                        return
+                    }
+                    val bytes = ByteArray(info.size)
+                    val duplicate: ByteBuffer = output.duplicate()
+                    duplicate.position(info.offset)
+                    duplicate.limit(info.offset + info.size)
+                    duplicate.get(bytes)
+                    codec.releaseOutputBuffer(index, false)
+                    onEncoded(
+                        EncodedFrame(
+                            data = bytes,
+                            codecConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0,
+                            full = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 ||
+                                info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0,
+                            timeMillis = info.presentationTimeUs / 1000L,
+                            drawnAtMillis = drawn(info.presentationTimeUs)?.let { it / 1_000_000L },
+                        ),
+                    )
+                } catch (_: IllegalStateException) {
+                    // Codec shutdown races with a callback during lifecycle cleanup.
+                }
+            }
+        }
+        val handler = Handler(worker.looper)
+        var lastFailure: Throwable? = null
+        for (info in MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos) {
+            if (!info.isEncoder || info.isAlias ||
+                !info.supportedTypes.any { it.equals("video/avc", ignoreCase = true) }
+            ) continue
+            for (ask in Ask.entries) {
+                try {
+                    val candidate = MediaCodec.createByCodecName(info.name)
+                    candidate.setCallback(callback, handler)
+                    candidate.configure(format(ask), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    val input = candidate.createInputSurface()
+                    candidate.start()
+                    codec = candidate
+                    surface = input
+                    return
+                } catch (failure: IOException) {
+                    lastFailure = failure
+                } catch (failure: IllegalArgumentException) {
+                    lastFailure = failure
+                } catch (failure: IllegalStateException) {
+                    lastFailure = failure
+                }
+            }
+        }
+        worker.quitSafely()
+        throw IOException("This phone can't make video the dash understands", lastFailure)
+    }
+
+    private fun format(ask: Ask): MediaFormat =
+        MediaFormat.createVideoFormat("video/avc", 526, 300).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, 2130708361)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitRate(picturesPerSecond))
+            setInteger(MediaFormat.KEY_FRAME_RATE, picturesPerSecond)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_PROFILE, 1)
+            setInteger("max-bframes", 0)
+            if (ask.exact) {
+                setInteger("level", 4096)
+                setInteger("bitrate-mode", 2)
+            }
+            if (ask.quick) {
+                setInteger("priority", 0)
+                if (Build.VERSION.SDK_INT >= 30) setInteger("latency", 1)
+            }
+        }
+
+    private fun drawn(presentationMicros: Long): Long? = synchronized(lock) {
+        while (drawn.isNotEmpty() &&
+            kotlin.math.abs(drawn.first().postedMicros - presentationMicros) >= 20_000
+        ) {
+            drawn.removeFirst()
+        }
+        drawn.removeFirstOrNull()?.startedNanos
+    }
+
+    private enum class Ask(val exact: Boolean, val quick: Boolean) {
+        ALL(true, true),
+        NOT_EXACT(false, true),
+        PLAIN(false, false),
+    }
+
+    private data class Drawn(
+        val startedNanos: Long,
+        val postedMicros: Long,
+    )
+
+    private fun bitRate(fps: Int): Int = when {
+        fps <= 4 -> 205_000
+        fps <= 8 -> 350_000
+        else -> 450_000
+    }
+}

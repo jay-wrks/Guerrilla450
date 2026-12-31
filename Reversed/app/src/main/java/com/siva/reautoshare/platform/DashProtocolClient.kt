@@ -137,13 +137,14 @@ class DashProtocolClient(context: Context) {
      * Sends an already encoded Annex-B H.264 stream using the original
      * PictureStream packet format to UDP port 5000.
      */
-    fun sendPicture(encoded: ByteArray, timestampMillis: Long): Boolean =
+    fun sendPicture(frame: EncodedFrame): Boolean =
         synchronized(lock) {
             val socket = pictureSocket ?: return false
             val target = networkInfo(network)?.dash ?: return false
             return try {
-                val packets = pictureStream!!.packets(encoded, timestampMillis)
+                val packets = pictureStream!!.packets(frame.data, frame.timeMillis)
                 if (packets.isEmpty()) {
+                    if (frame.codecConfig) return true
                     state = DashProtocolSnapshot(
                         DashProtocolPhase.FAILED,
                         "The encoded picture contained no sendable packets",

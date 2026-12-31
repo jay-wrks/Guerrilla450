@@ -361,7 +361,10 @@ Concrete blockers:
 - `PictureEncoder.java` establishes a recoverable MediaCodec AVC producer
   (526x300, callback `Encoded`), but its `PictureSource` is the original
   DashPainter/Canvas owner, which is absent from the active recreation. No
-  fake image source was added.
+  fake image source was added. The recreation now has
+  `DashPictureEncoder.kt` plus a live-state Canvas source wired after
+  `PICTURE_OPEN`; exact original DashPainter visual parity and hardware
+  transfer remain unverified.
 - The Wi-Fi password uses the original AndroidKeyStore-backed format; locked
   saved-bike reconnect remains unavailable only when the sealed password
   cannot be opened.

@@ -267,6 +267,15 @@ is an active `DashPainter`/Canvas owner that is not present in the current
 Compose recreation. No synthetic image producer was connected to the
 port-5000 transport.
 
+The current implementation now adds `DashPictureEncoder.kt`, matching the
+recoverable MediaCodec lifecycle (AVC 526x300 input surface, bitrate/profile
+attempts, codec-config/IDR frame flags, output timestamps, and draw-to-output
+correlation), and `LiveDashPictureSource.kt`, which draws only the current
+recorder/media/protocol state. It is connected to `DashProtocolClient` after
+`PICTURE_OPEN`; codec-config frames update the packetizer SPS/PPS state without
+being treated as failed pictures. This is a source-backed equivalent
+producer, not a claim of exact `DashPainter` visual parity.
+
 ## Active live dashboard path
 
 - **Direct current-project trace:** `MainActivity.kt` calls
