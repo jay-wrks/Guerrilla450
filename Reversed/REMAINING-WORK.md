@@ -338,7 +338,10 @@ Implemented in this continuation:
   It binds UDP sockets to the joined Android network, uses ports 2000/2002,
   alternates the original broadcast/direct greeting targets, encodes the
   original `K1G` packet framing, performs RSA sign-in sealing, and reports
-  protocol success only after field 7 item 1 accepts it.
+  protocol success only after field 7 item 1 accepts it. It also sends the
+  complete recovered greeting and default navigation-card opening sequence,
+  with separate greeting, sign-in, opening, picture-open, refusal, timeout,
+  disconnect, and failure states.
 - Replaced the active `MusicListener` placeholder with a media-session
   notification-listener bridge. It persists real active-session app/title/
   artist/playing metadata, and the Dash screen displays it or opens the
@@ -350,14 +353,13 @@ Concrete blockers:
   JADX-failed; its Smali depends on `WifiJoiner`, `BikeNetwork`, `DashPorts`,
   `Encoded`, bike Wi-Fi credentials, and the dash protocol state machine.
   The current project has no verified bike credentials or protocol owner.
-- The implemented handshake stops before the original `DashTalk` greeting,
-  opening, picture confirmation, command transport, and full retry state
-  machine. Those methods are JADX-failed or depend on additional
-  `DashPhrases`, `DashMessage` field handling, `DashPorts`, and dash-state
-  owners not yet ported.
-- The Wi-Fi password is used for the active request but is not persisted;
-  the original encrypted settings store is not implemented, so locked-bike
-  auto-reconnect after process death remains unavailable.
+- The implemented protocol stops after the recovered opening sequence, before
+  picture transfer/confirmation, command transport, and the full
+  `DashLink.keepConnected` state owner. Those remaining methods are
+  JADX-failed or depend on additional dash-state owners not yet ported.
+- The Wi-Fi password uses the original AndroidKeyStore-backed format; locked
+  saved-bike reconnect remains unavailable only when the sealed password
+  cannot be opened.
 - Full dash command/rendering/reconnect behavior remains unavailable for the
   same evidence/hardware boundary.
 - No Android device was connected, so live speed, media metadata, Wi-Fi

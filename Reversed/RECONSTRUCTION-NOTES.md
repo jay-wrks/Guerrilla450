@@ -230,6 +230,19 @@ sample ride, route, cost, server response, or fallback state was invented.
   `Road`. The current project has no verified `Routes` service/backend, so
   road enrichment remains explicitly unresolved.
 
+  - **Smali verified:** `DashTalk.greetUntilSignedIn` performs four greeting
+    attempts, alternates broadcast/direct targets until the dash answers,
+    sends the original `DashPhrases.greeting` sequence with 20 ms spacing, and
+    waits up to 5 seconds for sign-in. `DashProtocolClient.kt` now mirrors
+    those phrase fields, count flags, timing, refusal retries, timeout, and
+    acceptance transitions.
+  - **Smali verified:** `DashTalk.open` defaults to `Opening.NAVIGATION_CARD`
+    and sends navigation context, empty favourites, four `REAutoShare` cards,
+    picture-coming, start-navigation, and the final selected card with the
+    recovered 40/60/100/500 ms delays. The recreation sends that bounded
+    opening sequence and reports `PICTURE_OPEN`; it does not claim that the
+    picture itself was transferred or confirmed.
+
 The current ride implementation is **Partial**: Android-delivered GPS fixes
 can now produce original-format track and summary files, and cost/GPX actions
 persist or share source-backed data. Optional phone health, full media

@@ -792,11 +792,20 @@ private fun DashScreen(
 ) {
     var setupOpen by rememberSaveable { mutableStateOf(false) }
     var selectedBike by rememberSaveable { mutableStateOf<NearbyBikeWifi?>(null) }
-    var password by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     val connectionText = when {
         protocol.phase == DashProtocolPhase.FAILED ->
             protocol.message ?: "Dash protocol failed"
-        protocol.phase == DashProtocolPhase.SIGNED_IN -> "Dash protocol signed in"
+        protocol.phase == DashProtocolPhase.REFUSED ->
+            protocol.message ?: "The dash refused the sign-in"
+        protocol.phase == DashProtocolPhase.TIMEOUT ->
+            protocol.message ?: "The dash did not answer"
+        protocol.phase == DashProtocolPhase.PICTURE_OPEN ->
+            protocol.message ?: "Dash opening sent"
+        protocol.phase == DashProtocolPhase.OPENING ->
+            protocol.message ?: "Opening the dash"
+        protocol.phase == DashProtocolPhase.SIGNED_IN ->
+            "Dash protocol signed in"
         bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED ->
             "Bike Wi-Fi joined; waiting for dash protocol"
         bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.CONNECTING ->
@@ -818,8 +827,8 @@ private fun DashScreen(
     }
     ScreenList {
         ActionCard("Your dash", connectionText) {
-            if (protocol.phase == DashProtocolPhase.SIGNED_IN) {
-                onMessage("Dash protocol signed in")
+            if (protocol.signedIn) {
+                onMessage(protocol.message ?: "Dash protocol signed in")
             } else if (bikeConnection.phase ==
                 com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED
             ) {
