@@ -379,10 +379,15 @@ private fun MainNavigation(
                         ) {
                             break
                         }
-                        encoder.draw()
-                        delay(250L)
+                        val now = System.nanoTime() / 1_000_000L
+                        if (dashProtocol.mayDrawPicture(now)) {
+                            encoder.draw()
+                            dashProtocol.markPictureDrawn(now)
+                        }
+                        delay(20L)
                     }
                 } catch (_: IllegalStateException) {
+                    dashProtocol.pictureFailed("The dash picture encoder stopped")
                     onMessage("The dash picture encoder stopped")
                 } finally {
                     encoder.close()

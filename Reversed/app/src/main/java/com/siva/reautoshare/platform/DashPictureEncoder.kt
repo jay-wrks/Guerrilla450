@@ -24,6 +24,7 @@ class DashPictureEncoder(
     private val drawn = ArrayDeque<Drawn>()
     private val lock = Any()
     private var closed = false
+    private val startedNanos = System.nanoTime()
     @Volatile
     private var failure: Throwable? = null
     @Volatile
@@ -38,8 +39,9 @@ class DashPictureEncoder(
     fun draw() {
         check(!closed) { "The dash encoder is closed" }
         failure?.let { throw IllegalStateException("The dash encoder failed", it) }
-        if (lastOutputNanos != 0L &&
-            System.nanoTime() - lastOutputNanos > OUTPUT_STALL_NANOS
+        val now = System.nanoTime()
+        if ((lastOutputNanos == 0L && now - startedNanos > OUTPUT_STALL_NANOS) ||
+            (lastOutputNanos != 0L && now - lastOutputNanos > OUTPUT_STALL_NANOS)
         ) {
             throw IllegalStateException("The dash encoder stopped producing frames")
         }

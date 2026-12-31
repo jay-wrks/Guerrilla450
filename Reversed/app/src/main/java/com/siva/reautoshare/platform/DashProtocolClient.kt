@@ -66,6 +66,8 @@ class DashProtocolClient(context: Context) {
     private var sockets = emptyList<DatagramSocket>()
     private var pictureSocket: DatagramSocket? = null
     private var pictureStream: PictureStreamPacketizer? = null
+    private var picturePace: DashPicturePace? = null
+    private var lagMeter: DashLagMeter? = null
     private var closed = true
     private var counter = 0
     private var modulus: BigInteger? = null
@@ -100,6 +102,8 @@ class DashProtocolClient(context: Context) {
             sockets = listOf(talk, report)
             pictureSocket = picture
             pictureStream = PictureStreamPacketizer()
+            picturePace = DashPicturePace(4)
+            lagMeter = DashLagMeter()
             this.network = network
             this.wifiName = wifiName
             closed = false
@@ -133,6 +137,26 @@ class DashProtocolClient(context: Context) {
         executor.shutdownNow()
     }
 
+    fun mayDrawPicture(now: Long): Boolean {
+        val pace = picturePace ?: return false
+        val meter = lagMeter ?: return false
+        return pace.mayDraw(meter.unreported(now, 1_000L), now)
+    }
+
+    fun markPictureDrawn(now: Long) {
+        picturePace?.drew(now)
+    }
+
+    fun pictureFailed(message: String) = synchronized(lock) {
+        if (!closed) {
+            state = DashProtocolSnapshot(
+                DashProtocolPhase.FAILED,
+                message,
+                signedIn = true,
+            )
+        }
+    }
+
     /**
      * Sends an already encoded Annex-B H.264 stream using the original
      * PictureStream packet format to UDP port 5000.
@@ -155,6 +179,9 @@ class DashProtocolClient(context: Context) {
                 packets.forEach {
                     socket.send(DatagramPacket(it, it.size, target, PICTURE_PORT))
                 }
+                val now = clock()
+                lagMeter?.sent(frame.full, frame.drawnAtMillis, now)
+                picturePace?.sent(frame.full)
                 state = DashProtocolSnapshot(
                     DashProtocolPhase.PICTURE_PENDING,
                     "Picture packets sent; waiting for dash confirmation",
@@ -303,6 +330,14 @@ class DashProtocolClient(context: Context) {
                         "The dash confirmed the full picture",
                         signedIn = true,
                     )
+                    val now = clock()
+                    lagMeter?.decoded(
+                        full = true,
+                        now = now,
+                        among = picturePace?.among(now) ?: Int.MAX_VALUE,
+                        within = picturePace?.within(now) ?: Long.MAX_VALUE,
+                    )
+                    picturePace?.reported(true, now)
                 } else if (field.group == 6 && field.item == 4 &&
                     field.value.firstOrNull()?.toInt()?.and(0xff) == 85
                 ) {
@@ -316,6 +351,14 @@ class DashProtocolClient(context: Context) {
                         "The dash confirmed a partial picture",
                         signedIn = true,
                     )
+                    val now = clock()
+                    lagMeter?.decoded(
+                        full = false,
+                        now = now,
+                        among = picturePace?.among(now) ?: Int.MAX_VALUE,
+                        within = picturePace?.within(now) ?: Long.MAX_VALUE,
+                    )
+                    picturePace?.reported(false, now)
                 }
             }
             if (!replied && modulus != null && exponent != null) {
@@ -495,6 +538,8 @@ class DashProtocolClient(context: Context) {
         }.getOrDefault(false)
     }
 
+    private fun clock(): Long = System.nanoTime() / 1_000_000L
+
     private fun seal(modulus: BigInteger, exponent: BigInteger, wifiName: String): ByteArray {
         val random = ByteArray(32)
         SecureRandom().nextBytes(random)
@@ -541,6 +586,8 @@ class DashProtocolClient(context: Context) {
         exponent = null
         replied = false
         pictureStream = null
+        picturePace = null
+        lagMeter = null
         answered = false
         direct = false
         refusals = 0

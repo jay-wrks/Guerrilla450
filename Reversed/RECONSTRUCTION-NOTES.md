@@ -283,6 +283,14 @@ and source-backed song text. The encoder releases failed candidate codecs and
 surfaces, surfaces callback failures/stalled output to the active flow, and
 closes resources on cancellation.
 
+`DashPicturePace.kt` and `DashLagMeter.kt` now port the directly used
+`PicturePace`/`LagMeter` behavior: draw gating from unreported packets,
+20 ms polling, 3-second pacing windows, frame-full tracking, drawn-to-sent
+lag, ACK matching, and adaptive pacing feedback. `EncodedFrame.full` is the
+original key-frame flag and `drawnAtMillis` is consumed by lag measurement.
+The encoder now fails if no first output frame arrives within five seconds or
+if output stalls after starting.
+
 ## Active live dashboard path
 
 - **Direct current-project trace:** `MainActivity.kt` calls

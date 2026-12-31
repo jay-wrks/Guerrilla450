@@ -369,6 +369,10 @@ Concrete blockers:
 - Encoder candidate failures now release allocated codec/surface resources,
   callback failures and five-second output stalls stop the producer
   visibly, and cancellation closes the codec/surface/worker lifecycle.
+- `PicturePace`/`LagMeter` behavior is now connected to the draw loop and
+  encoded-frame transport: draws are gated by unreported ACK pressure, frame
+  full/drawn timestamps are recorded, and full/partial ACKs update pacing and
+  lag.
 - The Wi-Fi password uses the original AndroidKeyStore-backed format; locked
   saved-bike reconnect remains unavailable only when the sealed password
   cannot be opened.
