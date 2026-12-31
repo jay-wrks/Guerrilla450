@@ -70,6 +70,7 @@ class DashProtocolClient(context: Context) {
     private var lagMeter: DashLagMeter? = null
     private var closed = true
     private var counter = 0
+    private var sessionId = 0L
     private var modulus: BigInteger? = null
     private var exponent: BigInteger? = null
     private var replied = false
@@ -82,11 +83,14 @@ class DashProtocolClient(context: Context) {
 
     fun snapshot(): DashProtocolSnapshot = state
 
+    fun sessionId(): Long = synchronized(lock) { sessionId }
+
     fun start(network: Network, wifiName: String): Boolean = synchronized(lock) {
         if (this.network == network && this.wifiName == wifiName && !closed) {
             return true
         }
         stopLocked()
+        sessionId++
         val address = networkInfo(network) ?: run {
             state = DashProtocolSnapshot(
                 DashProtocolPhase.FAILED,
@@ -127,11 +131,13 @@ class DashProtocolClient(context: Context) {
     }
 
     fun stop() = synchronized(lock) {
+        if (!closed) sessionId++
         stopLocked()
         state = DashProtocolSnapshot()
     }
 
     fun close() = synchronized(lock) {
+        if (!closed) sessionId++
         stopLocked()
         state = DashProtocolSnapshot()
         executor.shutdownNow()
@@ -161,8 +167,9 @@ class DashProtocolClient(context: Context) {
      * Sends an already encoded Annex-B H.264 stream using the original
      * PictureStream packet format to UDP port 5000.
      */
-    fun sendPicture(frame: EncodedFrame): Boolean =
+    fun sendPicture(frame: EncodedFrame, expectedSessionId: Long): Boolean =
         synchronized(lock) {
+            if (closed || expectedSessionId != sessionId) return false
             val socket = pictureSocket ?: return false
             val target = networkInfo(network)?.dash ?: return false
             return try {

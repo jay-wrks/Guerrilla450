@@ -59,6 +59,7 @@ import com.siva.reautoshare.platform.DashProtocolClient
 import com.siva.reautoshare.platform.DashProtocolPhase
 import com.siva.reautoshare.platform.DashProtocolSnapshot
 import com.siva.reautoshare.platform.DashPictureEncoder
+import com.siva.reautoshare.platform.LiveDashGpsSource
 import com.siva.reautoshare.platform.LiveDashPictureSource
 import com.siva.reautoshare.platform.NearbyBikeWifi
 import com.siva.reautoshare.platform.DeviceChoiceState
@@ -275,6 +276,7 @@ private fun MainNavigation(
     val context = LocalContext.current
     val rideRecorder = remember { RideRecorder.get(context) }
     val liveDashState = remember { LiveDashState(context) }
+    val liveDashGps = remember { LiveDashGpsSource(context) }
     val bikeConnectionController = remember { BikeConnectionController(context) }
     val dashProtocol = remember { DashProtocolClient(context) }
     val dashPictureSource = remember { LiveDashPictureSource() }
@@ -289,6 +291,7 @@ private fun MainNavigation(
     var dashConnection by remember { mutableStateOf(liveDashState.connection()) }
     var bikeConnection by remember { mutableStateOf(bikeConnectionController.snapshot()) }
     var dashProtocolState by remember { mutableStateOf(dashProtocol.snapshot()) }
+    var dashProtocolSession by remember { mutableStateOf(dashProtocol.sessionId()) }
     var nearbyBikes by remember { mutableStateOf(emptyList<NearbyBikeWifi>()) }
     var music by remember { mutableStateOf(liveDashState.music()) }
     var deviceSnapshots by remember { mutableStateOf(deviceRepository.snapshots()) }
@@ -334,9 +337,32 @@ private fun MainNavigation(
             activeRide = true
         }
     }
+    DisposableEffect(liveDashGps, locationAllowed) {
+        if (locationAllowed && !liveDashGps.start()) {
+            onMessage("Live GPS updates are unavailable")
+        }
+        onDispose { liveDashGps.close() }
+    }
     LaunchedEffect(rideRecorder, activeRide) {
         while (isActive) {
-            liveRide = rideRecorder.snapshot()
+            val recordedRide = rideRecorder.snapshot()
+            val dashGps = liveDashGps.snapshot()
+            val recordedFixIsFresh = recordedRide.gps &&
+                (System.currentTimeMillis() - recordedRide.lastFixMillis) in 0L..6_000L
+            val gpsReady = dashGps.ready || recordedFixIsFresh
+            liveRide = recordedRide.copy(
+                gps = gpsReady,
+                speedMetersPerSecond = when {
+                    dashGps.ready -> dashGps.speedMetersPerSecond
+                    recordedFixIsFresh -> recordedRide.speedMetersPerSecond
+                    else -> 0.0f
+                },
+                lastFixMillis = when {
+                    dashGps.ready -> dashGps.fixMillis
+                    recordedFixIsFresh -> recordedRide.lastFixMillis
+                    else -> 0L
+                },
+            )
             dashConnection = liveDashState.connection()
             bikeConnection = bikeConnectionController.snapshot()
             val network = bikeConnectionController.currentNetwork()
@@ -348,6 +374,7 @@ private fun MainNavigation(
                 dashProtocol.stop()
             }
             dashProtocolState = dashProtocol.snapshot()
+            dashProtocolSession = dashProtocol.sessionId()
             music = liveDashState.music()
             dashPictureSource.update(liveRide, music, dashProtocolState)
             delay(500L)
@@ -355,15 +382,16 @@ private fun MainNavigation(
     }
     val pictureFlowActive = dashProtocolState.phase == DashProtocolPhase.PICTURE_OPEN ||
         dashProtocolState.phase == DashProtocolPhase.PICTURE_PENDING ||
-        dashProtocolState.phase == DashProtocolPhase.PICTURE_PARTIAL
-    LaunchedEffect(pictureFlowActive) {
+        dashProtocolState.phase == DashProtocolPhase.PICTURE_PARTIAL ||
+        dashProtocolState.phase == DashProtocolPhase.PICTURE_CONFIRMED
+    LaunchedEffect(pictureFlowActive, dashProtocolSession) {
         if (pictureFlowActive) {
             val encoder = runCatching {
                 DashPictureEncoder(
                     picturesPerSecond = 4,
                     source = dashPictureSource::draw,
                     onEncoded = { frame ->
-                        dashProtocol.sendPicture(frame)
+                        dashProtocol.sendPicture(frame, dashProtocolSession)
                     },
                 )
             }.getOrElse {
@@ -376,7 +404,8 @@ private fun MainNavigation(
                         val phase = dashProtocol.snapshot().phase
                         if (phase != DashProtocolPhase.PICTURE_OPEN &&
                             phase != DashProtocolPhase.PICTURE_PENDING &&
-                            phase != DashProtocolPhase.PICTURE_PARTIAL
+                            phase != DashProtocolPhase.PICTURE_PARTIAL &&
+                            phase != DashProtocolPhase.PICTURE_CONFIRMED
                         ) {
                             break
                         }

@@ -66,7 +66,7 @@ class LiveDashPictureSource {
             paint.color = Color.rgb(245, 247, 255)
             canvas.drawText("Finding", 263f, 148f, paint)
             canvas.drawText("GPS", 263f, 186f, paint)
-        } else {
+        } else if (current.liveRide.active) {
             paint.textAlign = Paint.Align.CENTER
             paint.textSize = 25f
             paint.color = Color.rgb(44, 229, 255)
