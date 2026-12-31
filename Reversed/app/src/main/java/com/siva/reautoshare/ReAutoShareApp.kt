@@ -53,6 +53,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.siva.reautoshare.data.LocalSettingsStore
 import com.siva.reautoshare.platform.BluetoothWatcher
+import com.siva.reautoshare.platform.BikeConnectionController
+import com.siva.reautoshare.platform.BikeConnectionSnapshot
+import com.siva.reautoshare.platform.NearbyBikeWifi
 import com.siva.reautoshare.platform.DeviceChoiceState
 import com.siva.reautoshare.platform.DeviceRepository
 import com.siva.reautoshare.platform.DeviceSnapshot
@@ -267,6 +270,7 @@ private fun MainNavigation(
     val context = LocalContext.current
     val rideRecorder = remember { RideRecorder.get(context) }
     val liveDashState = remember { LiveDashState(context) }
+    val bikeConnectionController = remember { BikeConnectionController(context) }
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
     val settingsStore = remember { LocalSettingsStore(context) }
@@ -275,6 +279,8 @@ private fun MainNavigation(
     var activeRide by rememberSaveable { mutableStateOf(rideRecorder.isActive()) }
     var liveRide by remember { mutableStateOf(rideRecorder.snapshot()) }
     var dashConnection by remember { mutableStateOf(liveDashState.connection()) }
+    var bikeConnection by remember { mutableStateOf(bikeConnectionController.snapshot()) }
+    var nearbyBikes by remember { mutableStateOf(emptyList<NearbyBikeWifi>()) }
     var music by remember { mutableStateOf(liveDashState.music()) }
     var deviceSnapshots by remember { mutableStateOf(deviceRepository.snapshots()) }
     var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
@@ -323,9 +329,13 @@ private fun MainNavigation(
         while (isActive) {
             liveRide = rideRecorder.snapshot()
             dashConnection = liveDashState.connection()
+            bikeConnection = bikeConnectionController.snapshot()
             music = liveDashState.music()
             delay(500L)
         }
+    }
+    LaunchedEffect(bikeConnectionController) {
+        bikeConnectionController.reconnectSaved()
     }
     LaunchedEffect(bluetoothWatcher, activeRide) {
         while (isActive) {
@@ -424,12 +434,19 @@ private fun MainNavigation(
                 )
                 1 -> DashScreen(
                     connection = dashConnection,
+                    bikeConnection = bikeConnection,
+                    nearbyBikes = nearbyBikes,
                     liveRide = liveRide,
                     music = music,
                     units = units,
                     onMessage = onMessage,
                     onOpenPlan = onOpenPlan,
                     onOpenMusicAccess = { openMusicAccess(context, onMessage) },
+                    onScanBikes = { nearbyBikes = bikeConnectionController.scan() },
+                    onConnectBike = { bike, password ->
+                        bikeConnectionController.connect(bike, password)
+                    },
+                    onDisconnectBike = { bikeConnectionController.disconnect() },
                 )
                 2 -> if (selectedDevice == null) {
                     DevicesScreen(
@@ -737,16 +754,32 @@ private fun PlanScreen(
 @Composable
 private fun DashScreen(
     connection: DashConnectionSnapshot,
+    bikeConnection: BikeConnectionSnapshot,
+    nearbyBikes: List<NearbyBikeWifi>,
     liveRide: LiveRideSnapshot,
     music: MusicSnapshot,
     units: String,
     onMessage: (String) -> Unit,
     onOpenPlan: () -> Unit,
     onOpenMusicAccess: () -> Unit,
+    onScanBikes: () -> Unit,
+    onConnectBike: (NearbyBikeWifi, String) -> Unit,
+    onDisconnectBike: () -> Unit,
 ) {
+    var setupOpen by rememberSaveable { mutableStateOf(false) }
+    var selectedBike by rememberSaveable { mutableStateOf<NearbyBikeWifi?>(null) }
+    var password by rememberSaveable { mutableStateOf("") }
     val connectionText = when {
+        bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED ->
+            "Bike Wi-Fi joined; dash protocol is not connected"
+        bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.CONNECTING ->
+            "Joining the bike's Wi-Fi"
+        bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.LOST ->
+            "Bike Wi-Fi disconnected"
+        bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.FAILED ->
+            bikeConnection.message ?: "The bike's Wi-Fi could not be joined"
         connection.protocolReady -> "Connected"
-        connection.bikeWifiDetected -> "Bike Wi-Fi detected; dash protocol is not connected"
+        connection.bikeWifiDetected -> "Bike Wi-Fi detected; tap Connect my bike"
         connection.wifiName != null -> "Connected to ${connection.wifiName}; not a bike dash"
         else -> "Not connected"
     }
@@ -758,10 +791,78 @@ private fun DashScreen(
     }
     ScreenList {
         ActionCard("Your dash", connectionText) {
-            if (connection.bikeWifiDetected) {
-                onMessage("Bike Wi-Fi is visible, but the dash protocol is not connected")
+            if (bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED) {
+                onMessage("Bike Wi-Fi is joined, but the dash protocol is not connected")
+            } else if (connection.bikeWifiDetected) {
+                setupOpen = true
             } else {
                 onMessage("Turn the key on and wait for the dash Wi-Fi")
+            }
+        }
+        if (!setupOpen) {
+            OutlinedButton(
+                onClick = {
+                    setupOpen = true
+                    onScanBikes()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Connect my bike") }
+        } else {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Pick your bike", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "It's the Wi-Fi name your dash is showing.",
+                        color = Color(0xFF9CA4B7),
+                    )
+                    if (nearbyBikes.isEmpty()) {
+                        Text(
+                            "No RE_ Wi-Fi was found. Turn the key on and tap Look again.",
+                            color = Color(0xFF9CA4B7),
+                        )
+                    } else {
+                        nearbyBikes.forEach { bike ->
+                            ActionCard(
+                                bike.name,
+                                if (bike.locked) "Has a password" else "No password",
+                            ) {
+                                selectedBike = bike
+                                password = ""
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onScanBikes) { Text("Look again") }
+                        TextButton(onClick = { setupOpen = false }) { Text("Back") }
+                    }
+                    selectedBike?.let { bike ->
+                        if (bike.locked) {
+                            TextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = { Text("Password") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Button(
+                            onClick = { onConnectBike(bike, password) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Connect") }
+                    }
+                    if (bikeConnection.message != null) {
+                        Text(
+                            bikeConnection.message.orEmpty(),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED) {
+                        TextButton(onClick = onDisconnectBike) { Text("Disconnect") }
+                    }
+                }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -322,6 +322,12 @@ Implemented in this continuation:
 - Added actual current-SSID observation with the original `RE_` bike-Wi-Fi
   evidence. The UI distinguishes Wi-Fi detection from a successful dash
   protocol connection and does not report a fake connected state.
+- Added
+  `/home/jay/works/Guerrilla450/Reversed/app/src/main/java/com/siva/reautoshare/platform/BikeConnectionController.kt`.
+  It scans `RE_` networks, exposes SSID/BSSID/signal/password setup,
+  requests Android's `WifiNetworkSpecifier`, and reports joining, joined,
+  lost, and unavailable states. The joined state deliberately stops before
+  dash-protocol success.
 - Replaced the active `MusicListener` placeholder with a media-session
   notification-listener bridge. It persists real active-session app/title/
   artist/playing metadata, and the Dash screen displays it or opens the
@@ -333,6 +339,9 @@ Concrete blockers:
   JADX-failed; its Smali depends on `WifiJoiner`, `BikeNetwork`, `DashPorts`,
   `Encoded`, bike Wi-Fi credentials, and the dash protocol state machine.
   The current project has no verified bike credentials or protocol owner.
+- The Wi-Fi password is used for the active request but is not persisted;
+  the original encrypted settings store is not implemented, so locked-bike
+  auto-reconnect after process death remains unavailable.
 - Full dash command/rendering/reconnect behavior remains unavailable for the
   same evidence/hardware boundary.
 - No Android device was connected, so live speed, media metadata, Wi-Fi

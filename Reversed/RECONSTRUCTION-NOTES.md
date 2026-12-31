@@ -249,6 +249,12 @@ ShareSheet generation, and route-service road enrichment remain unavailable.
   only recognizes the evidence-backed `RE_` bike-network naming pattern.
   The UI reports bike Wi-Fi detection separately from protocol connection and
   never claims the dash is connected without the protocol.
+- **Implemented:** `platform/BikeConnectionController.kt` now follows the
+  recoverable `SetupScreenKt`/`WifiJoiner` setup boundary: scan `RE_` Wi-Fi,
+  select SSID/BSSID, accept a password, request the network with
+  `WifiNetworkSpecifier`, and expose connecting/joined/lost/failed states.
+  A joined Android network is still reported as Wi-Fi-only until `DashLink`
+  confirms the protocol.
 - **Direct source evidence:** original `dash/DashLink.java`,
   `platform/WifiJoiner.java`, `platform/Bike.java`, and
   `ui/screens/ConnectionKt.java` establish that the real dash path joins the
@@ -269,9 +275,10 @@ ShareSheet generation, and route-service road enrichment remain unavailable.
 
 This live dashboard batch is **Partial**: GPS speed/state and song metadata
 are connected in source, but no Android device was available to validate
-them. Bike protocol connection, dash commands, reconnect/disconnect protocol
-states, and dashboard rendering over the bike link remain blocked by the
-missing verified `DashLink` protocol owner and hardware credentials.
+them. Bike protocol connection, dash commands, and reconnect/disconnect
+protocol states remain blocked by the missing verified `DashLink` protocol
+owner and hardware credentials. Saved bike passwords are not persisted by
+the recreation because the original encrypted settings store is absent.
 
 ## Incomplete or not testable
 
