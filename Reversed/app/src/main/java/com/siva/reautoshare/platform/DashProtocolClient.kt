@@ -33,6 +33,7 @@ enum class DashProtocolPhase {
     SIGNING_IN,
     SIGNED_IN,
     OPENING,
+    RETRYING,
     PICTURE_OPEN,
     PICTURE_PENDING,
     PICTURE_PARTIAL,
@@ -68,8 +69,10 @@ class DashProtocolClient(context: Context) {
     private var pictureStream: PictureStreamPacketizer? = null
     private var picturePace: DashPicturePace? = null
     private var lagMeter: DashLagMeter? = null
+    @Volatile
     private var closed = true
     private var counter = 0
+    @Volatile
     private var sessionId = 0L
     private var modulus: BigInteger? = null
     private var exponent: BigInteger? = null
@@ -77,18 +80,36 @@ class DashProtocolClient(context: Context) {
     private var answered = false
     private var direct = false
     private var refusals = 0
+    private var previouslyOpened = false
+    private var previouslyOpenedWifi: String? = null
+    private var retryWifiName: String? = null
+    private var reconnectAttempt = 0
+    private var reconnectAtMillis = 0L
+    private var reconnectStartedAtMillis = 0L
     private val signal = Object()
     @Volatile
     private var state = DashProtocolSnapshot()
+    @Volatile
+    var onDashButton: ((Int) -> Unit)? = null
 
     fun snapshot(): DashProtocolSnapshot = state
 
     fun sessionId(): Long = synchronized(lock) { sessionId }
 
-    fun start(network: Network, wifiName: String): Boolean = synchronized(lock) {
+    fun start(network: Network, wifiName: String, patient: Boolean): Boolean = synchronized(lock) {
         if (this.network == network && this.wifiName == wifiName && !closed) {
-            return true
+            if (!reconnectDue(patient)) return true
         }
+        if (state.phase == DashProtocolPhase.FAILED && retryWifiName == wifiName) return false
+        if (retryWifiName != null && retryWifiName != wifiName) {
+            resetReconnectHistoryLocked()
+        }
+        retryWifiName = wifiName
+        if (previouslyOpenedWifi != null && previouslyOpenedWifi != wifiName) {
+            resetReconnectHistoryLocked()
+            retryWifiName = wifiName
+        }
+        if (reconnectStartedAtMillis == 0L) reconnectStartedAtMillis = clock()
         stopLocked()
         sessionId++
         val address = networkInfo(network) ?: run {
@@ -115,10 +136,11 @@ class DashProtocolClient(context: Context) {
                 DashProtocolPhase.WAITING_FOR_DASH,
                 "Waiting for the dash protocol",
             )
+            val activeSession = sessionId
             sockets.forEach { socket ->
-                executor.execute { receive(socket) }
+                executor.execute { receive(socket, activeSession) }
             }
-            executor.execute { greet(talk, address) }
+            executor.execute { greet(talk, address, activeSession) }
             true
         } catch (exception: IOException) {
             stopLocked()
@@ -134,6 +156,11 @@ class DashProtocolClient(context: Context) {
         if (!closed) sessionId++
         stopLocked()
         state = DashProtocolSnapshot()
+    }
+
+    fun resetReconnectHistory() = synchronized(lock) {
+        resetReconnectHistoryLocked()
+        retryWifiName = null
     }
 
     fun close() = synchronized(lock) {
@@ -205,41 +232,64 @@ class DashProtocolClient(context: Context) {
             }
         }
 
-    private fun greet(talk: DatagramSocket, address: NetworkInfo) {
+    private fun greet(talk: DatagramSocket, address: NetworkInfo, expectedSession: Long) {
         for (attempt in 0 until GREETING_ATTEMPTS) {
-            if (closed || state.phase == DashProtocolPhase.SIGNED_IN) return
-            direct = if (answered) true else attempt % 2 == 1
-            state = DashProtocolSnapshot(
-                DashProtocolPhase.GREETING,
-                "Greeting ${attempt + 1} of $GREETING_ATTEMPTS, " +
-                    if (direct) "straight to the dash" else "to the bike's Wi-Fi",
-            )
+            if (!isActiveSession(expectedSession) ||
+                state.phase == DashProtocolPhase.SIGNED_IN
+            ) return
+            val greetingState = synchronized(lock) {
+                if (closed || sessionId != expectedSession) {
+                    null
+                } else {
+                    direct = if (answered) true else attempt % 2 == 1
+                    DashProtocolSnapshot(
+                        DashProtocolPhase.GREETING,
+                        "Greeting ${attempt + 1} of $GREETING_ATTEMPTS, " +
+                            if (direct) "straight to the dash" else "to the bike's Wi-Fi",
+                    ).also { state = it }
+                }
+            } ?: return
             greetingPhrases().forEach { phrase ->
-                if (closed || !sendPhrase(talk, address, phrase.fields, phrase.countsSender)) return
+                if (!sendPhrase(
+                        talk,
+                        address,
+                        phrase.fields,
+                        phrase.countsSender,
+                        expectedSession,
+                    )
+                ) return
                 Thread.sleep(20L)
             }
-            state = DashProtocolSnapshot(
+            if (!isActiveSession(expectedSession)) return
+            setStateForSession(expectedSession, DashProtocolSnapshot(
                 DashProtocolPhase.WAITING_FOR_KEY,
                 "Waiting for the dash key",
-            )
-            if (awaitSignedInOrRefusal(GREETING_TIMEOUT_MS)) return
-            modulus = null
-            exponent = null
-            replied = false
+            ))
+            if (awaitSignedInOrRefusal(GREETING_TIMEOUT_MS, expectedSession)) return
+            synchronized(lock) {
+                if (!closed && sessionId == expectedSession) {
+                    modulus = null
+                    exponent = null
+                    replied = false
+                }
+            }
         }
-        if (!closed && state.phase != DashProtocolPhase.SIGNED_IN) {
-            state = DashProtocolSnapshot(
+        if (isActiveSession(expectedSession) &&
+            state.phase != DashProtocolPhase.SIGNED_IN
+        ) {
+            setStateForSession(expectedSession, DashProtocolSnapshot(
                 DashProtocolPhase.TIMEOUT,
                 if (answered) "The dash refused the sign-in" else "The dash did not answer",
-            )
+            ))
             synchronized(signal) { signal.notifyAll() }
         }
     }
 
-    private fun awaitSignedInOrRefusal(timeoutMs: Long): Boolean {
+    private fun awaitSignedInOrRefusal(timeoutMs: Long, expectedSession: Long): Boolean {
         val end = System.currentTimeMillis() + timeoutMs
         synchronized(signal) {
-            while (!closed && state.phase != DashProtocolPhase.SIGNED_IN &&
+            while (isActiveSession(expectedSession) &&
+                state.phase != DashProtocolPhase.SIGNED_IN &&
                 state.phase != DashProtocolPhase.FAILED &&
                 refusals <= 5
             ) {
@@ -254,12 +304,13 @@ class DashProtocolClient(context: Context) {
                 }
             }
         }
-        return !closed && state.phase != DashProtocolPhase.TIMEOUT
+        return !isActiveSession(expectedSession) ||
+            state.phase != DashProtocolPhase.TIMEOUT
     }
 
-    private fun receive(socket: DatagramSocket) {
+    private fun receive(socket: DatagramSocket, expectedSession: Long) {
         val buffer = ByteArray(4096)
-        while (!closed) {
+        while (isActiveSession(expectedSession)) {
             try {
                 val packet = DatagramPacket(buffer, buffer.size)
                 socket.receive(packet)
@@ -269,14 +320,15 @@ class DashProtocolClient(context: Context) {
                             packet.offset,
                             packet.offset + packet.length,
                         ),
+                        expectedSession,
                     )
                 }
             } catch (_: IOException) {
-                if (!closed) {
-                    state = DashProtocolSnapshot(
+                if (setStateForSession(expectedSession, DashProtocolSnapshot(
                         DashProtocolPhase.DISCONNECTED,
                         "The dash protocol connection was lost",
-                    )
+                    ))
+                ) {
                     synchronized(signal) { signal.notifyAll() }
                 }
                 return
@@ -284,12 +336,18 @@ class DashProtocolClient(context: Context) {
         }
     }
 
-    private fun handle(bytes: ByteArray) {
+    private fun handle(bytes: ByteArray, expectedSession: Long) {
         val fields = DashMessageCodec.decode(bytes)
         if (fields.isEmpty() || DashMessageCodec.isFromPhone(fields)) return
         synchronized(lock) {
+            if (closed || sessionId != expectedSession) return
             answered = true
             fields.forEach { field ->
+                if (field.group == 6 && field.item == 0) {
+                    field.value.lastOrNull()?.let { value ->
+                        onDashButton?.invoke(value.toInt() and 0xff)
+                    }
+                }
                 if (field.group == 7) {
                     when (field.item) {
                         0 -> modulus = BigInteger(1, field.value)
@@ -302,7 +360,7 @@ class DashProtocolClient(context: Context) {
                                     signedIn = true,
                                 )
                                 synchronized(signal) { signal.notifyAll() }
-                                executor.execute { openDash() }
+                                executor.execute { openDash(expectedSession) }
                             } else {
                                 refusals++
                                 modulus = null
@@ -401,8 +459,8 @@ class DashProtocolClient(context: Context) {
         ))
     }
 
-    private fun openDash() {
-        if (closed) return
+    private fun openDash(expectedSession: Long) {
+        if (!isActiveSession(expectedSession)) return
         val socket = sockets.firstOrNull() ?: return
         val address = networkInfo(network) ?: return
         state = DashProtocolSnapshot(
@@ -412,35 +470,74 @@ class DashProtocolClient(context: Context) {
         )
         // Settings defaults Opening.NAVIGATION_CARD in the original Settings
         // constructor. Its phrase order and delays are taken from DashTalk.open.
-        if (!sendPhrase(socket, address, listOf(DashField(5, 46, byteArrayOf(30))))) return
+        if (!sendPhrase(
+                socket,
+                address,
+                listOf(DashField(5, 46, byteArrayOf(30))),
+                expectedSessionId = expectedSession,
+            )
+        ) return
         Thread.sleep(40L)
+        if (!isActiveSession(expectedSession)) return
         if (!sendPhrase(
                 socket,
                 address,
                 (47..51).map { DashField(5, it, byteArrayOf(0)) },
                 countsSender = false,
+                expectedSessionId = expectedSession,
             )
         ) return
         Thread.sleep(40L)
+        if (!isActiveSession(expectedSession)) return
         repeat(4) { index ->
-            if (!sendPhrase(socket, address, cardFields("REAutoShare", false))) return
+            if (!sendPhrase(
+                    socket,
+                    address,
+                    cardFields("REAutoShare", false),
+                    expectedSessionId = expectedSession,
+                )
+            ) return
             Thread.sleep(if (index == 0) 100L else 500L)
+            if (!isActiveSession(expectedSession)) return
         }
         if (!sendPhrase(
                 socket,
                 address,
                 listOf(DashField(5, 86, byteArrayOf(85.toByte()))),
+                expectedSessionId = expectedSession,
             )
         ) return
         Thread.sleep(60L)
-        if (!sendPhrase(socket, address, listOf(DashField(6, 128, byteArrayOf(11))))) return
+        if (!isActiveSession(expectedSession)) return
+        if (!sendPhrase(
+                socket,
+                address,
+                listOf(DashField(6, 128, byteArrayOf(11))),
+                expectedSessionId = expectedSession,
+            )
+        ) return
         Thread.sleep(40L)
-        if (!sendPhrase(socket, address, cardFields("REAutoShare", true))) return
-        state = DashProtocolSnapshot(
-            DashProtocolPhase.PICTURE_OPEN,
-            "Dash opening sent; waiting for picture confirmation",
-            signedIn = true,
-        )
+        if (!isActiveSession(expectedSession)) return
+        if (!sendPhrase(
+                socket,
+                address,
+                cardFields("REAutoShare", true),
+                expectedSessionId = expectedSession,
+            )
+        ) return
+        synchronized(lock) {
+            if (closed || sessionId != expectedSession) return
+            previouslyOpened = true
+            previouslyOpenedWifi = wifiName
+            reconnectAttempt = 0
+            reconnectAtMillis = 0L
+            reconnectStartedAtMillis = clock()
+            state = DashProtocolSnapshot(
+                DashProtocolPhase.PICTURE_OPEN,
+                "Dash opening sent; waiting for picture confirmation",
+                signedIn = true,
+            )
+        }
     }
 
     private fun cardFields(title: String, selected: Boolean): List<DashField> {
@@ -470,12 +567,15 @@ class DashProtocolClient(context: Context) {
         address: NetworkInfo,
         fields: List<DashField>,
         countsSender: Boolean = true,
+        expectedSessionId: Long? = null,
     ): Boolean {
+        if (expectedSessionId != null && !isActiveSession(expectedSessionId)) return false
         val target = if (direct) address.dash else address.everyone
         return send(
             socket,
             target,
             DashMessageCodec.encode(fields, counter++, countsSender),
+            expectedSessionId,
         )
     }
 
@@ -565,12 +665,20 @@ class DashProtocolClient(context: Context) {
             socket.bind(port?.let(::InetSocketAddress) ?: InetSocketAddress(0))
         }
 
-    private fun send(socket: DatagramSocket, target: InetAddress, bytes: ByteArray): Boolean {
+    private fun send(
+        socket: DatagramSocket,
+        target: InetAddress,
+        bytes: ByteArray,
+        expectedSessionId: Long? = null,
+    ): Boolean {
+        if (expectedSessionId != null && !isActiveSession(expectedSessionId)) return false
         return runCatching {
             socket.send(DatagramPacket(bytes, bytes.size, target, TALK_PORT))
             true
         }.getOrElse {
-            if (!closed) {
+            if (!closed &&
+                (expectedSessionId == null || sessionId == expectedSessionId)
+            ) {
                 state = DashProtocolSnapshot(
                     DashProtocolPhase.FAILED,
                     "The dash protocol packet could not be sent",
@@ -578,6 +686,68 @@ class DashProtocolClient(context: Context) {
                 synchronized(signal) { signal.notifyAll() }
             }
             false
+        }
+    }
+
+    private fun reconnectDue(patient: Boolean): Boolean {
+        val canRetry = state.phase == DashProtocolPhase.DISCONNECTED ||
+            state.phase == DashProtocolPhase.RETRYING ||
+            (state.phase == DashProtocolPhase.TIMEOUT &&
+                state.message == "The dash did not answer")
+        if (!canRetry) return false
+        val now = clock()
+        if (reconnectStartedAtMillis == 0L) reconnectStartedAtMillis = now
+        val wait = DashReconnectPolicy.pause(
+            attempt = reconnectAttempt,
+            elapsedMillis = now - reconnectStartedAtMillis,
+            hasBeenLive = previouslyOpened,
+            patient = patient,
+        )
+        if (wait == null) {
+            reconnectAtMillis = 0L
+            if (state.phase == DashProtocolPhase.RETRYING) {
+                state = DashProtocolSnapshot(
+                    DashProtocolPhase.DISCONNECTED,
+                    "Dash reconnect stopped by the retry policy",
+                )
+            }
+            return false
+        }
+        if (reconnectAtMillis == 0L) {
+            reconnectAttempt++
+            reconnectAtMillis = now + wait
+        }
+        if (now < reconnectAtMillis) {
+            state = DashProtocolSnapshot(
+                DashProtocolPhase.RETRYING,
+                "Reconnecting to the dash (attempt $reconnectAttempt)",
+            )
+            return false
+        }
+        reconnectAtMillis = 0L
+        return true
+    }
+
+    private fun resetReconnectHistoryLocked() {
+        previouslyOpened = false
+        previouslyOpenedWifi = null
+        reconnectAttempt = 0
+        reconnectAtMillis = 0L
+        reconnectStartedAtMillis = 0L
+    }
+
+    private fun isActiveSession(expectedSession: Long): Boolean =
+        !closed && sessionId == expectedSession
+
+    private fun setStateForSession(
+        expectedSession: Long,
+        snapshot: DashProtocolSnapshot,
+    ): Boolean = synchronized(lock) {
+        if (closed || sessionId != expectedSession) {
+            false
+        } else {
+            state = snapshot
+            true
         }
     }
 

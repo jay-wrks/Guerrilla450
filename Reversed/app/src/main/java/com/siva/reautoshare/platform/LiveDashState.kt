@@ -17,6 +17,10 @@ data class MusicSnapshot(
     val app: String?,
     val title: String?,
     val artist: String?,
+    val positionMillis: Long = 0L,
+    val durationMillis: Long = 0L,
+    val positionUpdatedAtMillis: Long = 0L,
+    val playbackSpeed: Float = 1.0f,
 )
 
 class LiveDashState(context: Context) {
@@ -51,6 +55,10 @@ class LiveDashState(context: Context) {
         app = preferences.getString(KEY_APP, null),
         title = preferences.getString(KEY_TITLE, null),
         artist = preferences.getString(KEY_ARTIST, null),
+        positionMillis = preferences.getLong(KEY_POSITION, 0L),
+        durationMillis = preferences.getLong(KEY_DURATION, 0L),
+        positionUpdatedAtMillis = preferences.getLong(KEY_POSITION_UPDATED, 0L),
+        playbackSpeed = preferences.getFloat(KEY_PLAYBACK_SPEED, 1.0f),
     )
 
     companion object {
@@ -59,5 +67,9 @@ class LiveDashState(context: Context) {
         const val KEY_APP = "app"
         const val KEY_TITLE = "title"
         const val KEY_ARTIST = "artist"
+        private const val KEY_POSITION = "position"
+        private const val KEY_DURATION = "duration"
+        private const val KEY_POSITION_UPDATED = "since"
+        private const val KEY_PLAYBACK_SPEED = "speed"
     }
 }

@@ -1,7 +1,9 @@
 package com.siva.reautoshare.platform;
 
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
@@ -10,6 +12,7 @@ import android.os.Bundle;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
+import android.view.KeyEvent;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -20,6 +23,7 @@ import java.util.List;
  * path. It stores only observable metadata for the active dashboard.
  */
 public final class MusicListener extends NotificationListenerService {
+    private static volatile MediaController activeController;
     private MediaSessionManager manager;
     private MediaSessionManager.OnActiveSessionsChangedListener sessions;
     private final List<MediaController> observed = new ArrayList<>();
@@ -66,6 +70,7 @@ public final class MusicListener extends NotificationListenerService {
             }
         }
         clear(false);
+        activeController = null;
         manager = null;
         sessions = null;
     }
@@ -131,6 +136,7 @@ public final class MusicListener extends NotificationListenerService {
 
         MediaMetadata metadata = chosen.getMetadata();
         PlaybackState playback = chosen.getPlaybackState();
+        activeController = chosen;
         String title = metadata == null
                 ? null
                 : metadata.getString(MediaMetadata.METADATA_KEY_TITLE);
@@ -154,7 +160,71 @@ public final class MusicListener extends NotificationListenerService {
                 .putLong("position", position)
                 .putLong("duration", duration)
                 .putLong("since", since)
+                .putFloat("speed", playback == null ? 1.0f : playback.getPlaybackSpeed())
                 .apply();
+    }
+
+    public static boolean sendKey(Context context, int key) {
+        MediaController controller = activeController;
+        if (controller != null) {
+            MediaController.TransportControls controls = controller.getTransportControls();
+            PlaybackState playback = controller.getPlaybackState();
+            boolean playing = playback != null &&
+                    playback.getState() == PlaybackState.STATE_PLAYING;
+            switch (key) {
+                case 0:
+                    if (playing) {
+                        controls.pause();
+                    } else {
+                        controls.play();
+                    }
+                    return true;
+                case 1:
+                    controls.skipToNext();
+                    return true;
+                case 2:
+                    controls.skipToPrevious();
+                    return true;
+                case 3:
+                    controls.pause();
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        if (audio == null) return false;
+        int keyCode;
+        switch (key) {
+            case 0:
+                keyCode = KeyEvent.KEYCODE_MEDIA_PLAY;
+                break;
+            case 1:
+                keyCode = KeyEvent.KEYCODE_MEDIA_NEXT;
+                break;
+            case 2:
+                keyCode = KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+                break;
+            case 3:
+                keyCode = KeyEvent.KEYCODE_MEDIA_PAUSE;
+                break;
+            default:
+                return false;
+        }
+        audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+        audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+        return true;
+    }
+
+    public static boolean adjustVolume(Context context, int steps) {
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        if (audio == null || audio.isVolumeFixed() || steps == 0) return false;
+        int direction = steps > 0 ? 1 : -1;
+        for (int index = 0; index < Math.abs(steps); index++) {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0);
+        }
+        return true;
     }
 
     private boolean hasSong(MediaController controller) {
@@ -174,6 +244,7 @@ public final class MusicListener extends NotificationListenerService {
     }
 
     private void clear(boolean allowed) {
+        activeController = null;
         SharedPreferences.Editor editor = getSharedPreferences("music_state", MODE_PRIVATE).edit()
                 .putBoolean(LiveDashState.KEY_ALLOWED, allowed)
                 .putBoolean(LiveDashState.KEY_PLAYING, false)
@@ -183,6 +254,7 @@ public final class MusicListener extends NotificationListenerService {
                 .remove("position")
                 .remove("duration")
                 .remove("since");
+        editor.remove("speed");
         editor.apply();
     }
 }

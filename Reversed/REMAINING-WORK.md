@@ -349,38 +349,23 @@ Implemented in this continuation:
 
 Concrete blockers:
 
-- Original bike connection is not complete. `DashLink.keepConnected` is
-  JADX-failed; its Smali depends on `WifiJoiner`, `BikeNetwork`, `DashPorts`,
-  `Encoded`, bike Wi-Fi credentials, and the dash protocol state machine.
-  The current project has no verified bike credentials or protocol owner.
-- The implemented protocol now includes the recovered port-5000 packetizer
-  and full/partial picture acknowledgement fields, but no encoded picture
-  source is connected yet. Picture rendering/confirmation lifecycle, command
-  transport, and the full `DashLink.keepConnected` state owner remain
-  JADX-failed or dependent on additional dash-state owners.
-- `PictureEncoder.java` establishes a recoverable MediaCodec AVC producer
-  (526x300, callback `Encoded`), but its `PictureSource` is the original
-  DashPainter/Canvas owner, which is absent from the active recreation. No
-  fake image source was added. The recreation now has
-  `DashPictureEncoder.kt` plus a live-state Canvas source wired after
-  `PICTURE_OPEN`; the recoverable classic speed/gauge layout and colors are
-  now matched, while full multi-view DashPainter parity and hardware transfer
-  remain unverified.
-- Encoder candidate failures now release allocated codec/surface resources,
-  callback failures and five-second output stalls stop the producer
-  visibly, and cancellation closes the codec/surface/worker lifecycle.
-- `PicturePace`/`LagMeter` behavior is now connected to the draw loop and
-  encoded-frame transport: draws are gated by unreported ACK pressure, frame
-  full/drawn timestamps are recorded, and full/partial ACKs update pacing and
-  lag.
-- The Wi-Fi password uses the original AndroidKeyStore-backed format; locked
-  saved-bike reconnect remains unavailable only when the sealed password
-  cannot be opened.
-- Full dash command/rendering/reconnect behavior remains unavailable for the
-  same evidence/hardware boundary.
-- No Android device was connected, so live speed, media metadata, Wi-Fi
-  detection, and service lifecycle remain build-verified but not runtime
-  demonstrated.
+- `DashLink.keepConnected` remains JADX-failed, but its Smali and
+  `Patience.pause` are now traced. The recreation implements the recovered
+  patient (`Settings.autoConnect`) and non-patient retry branches across saved
+  bike Wi-Fi and dash protocol reconnects. Exact behavior still needs a
+  compatible bike and runtime testing.
+- Dash commands and HOME/SPEED/MUSIC interaction are implemented only for
+  recovered input/message paths. Map, Trail, Weather, YouTube, Calls, Devices,
+  HOME artwork, and Music artwork are not visually recreated; the current
+  Canvas uses the source-backed classic gauge/music state where available.
+- The picture producer, codec cleanup/stall handling, draw pacing,
+  packetization, and partial/full ACK states are connected in source. No
+  successful transfer has been observed on hardware.
+- Locked saved-bike reconnect stops safely when the sealed password cannot be
+  opened.
+- No Android device or compatible dash was connected, so live speed, media,
+  Wi-Fi, reconnect, command, and picture-transfer behavior remain
+  source/build-verified only.
 
 ## Evidence and reference locations
 

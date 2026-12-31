@@ -15,6 +15,7 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 
 data class NearbyBikeWifi(
@@ -30,6 +31,7 @@ enum class BikeConnectionPhase {
     CONNECTING,
     WIFI_CONNECTED,
     LOST,
+    RETRYING,
     FAILED,
 }
 
@@ -55,6 +57,11 @@ class BikeConnectionController(context: Context) {
     private var connectionGeneration = 0
     private var scanReceiver: BroadcastReceiver? = null
     private var scanTimeout: Runnable? = null
+    private var reconnectRunnable: Runnable? = null
+    private var reconnectAttempt = 0
+    private var reconnectAfterLoss = false
+    private var reconnectStartedAtMillis = 0L
+    private var previouslyLive = false
 
     @Volatile
     private var current = BikeConnectionSnapshot()
@@ -133,7 +140,19 @@ class BikeConnectionController(context: Context) {
             )
             return false
         }
-        disconnect()
+        return beginConnection(bike, password, reconnectingAfterLoss = false)
+    }
+
+    private fun beginConnection(
+        bike: NearbyBikeWifi,
+        password: String,
+        reconnectingAfterLoss: Boolean,
+    ): Boolean {
+        clearConnection(resetReconnect = !reconnectingAfterLoss)
+        if (!reconnectingAfterLoss) {
+            reconnectAfterLoss = autoReconnect
+            reconnectStartedAtMillis = SystemClock.elapsedRealtime()
+        }
         return try {
             val generation = ++connectionGeneration
             val specifier = WifiNetworkSpecifier.Builder()
@@ -156,7 +175,12 @@ class BikeConnectionController(context: Context) {
             val next = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(available: Network) {
                     if (generation != connectionGeneration) return
+                    cancelReconnect()
                     network = available
+                    reconnectAfterLoss = false
+                    if (!previouslyLive) {
+                        reconnectStartedAtMillis = SystemClock.elapsedRealtime()
+                    }
                     current = BikeConnectionSnapshot(
                         BikeConnectionPhase.WIFI_CONNECTED,
                         bike.name,
@@ -166,17 +190,20 @@ class BikeConnectionController(context: Context) {
 
                 override fun onLost(lost: Network) {
                     if (generation != connectionGeneration) return
-                    if (network == lost) network = null
+                    if (network != lost) return
+                    network = null
                     current = BikeConnectionSnapshot(
                         BikeConnectionPhase.LOST,
                         bike.name,
                         "Bike Wi-Fi disconnected",
                     )
-                    if (autoReconnect) {
-                        main.post {
-                            if (generation == connectionGeneration) reconnectSaved()
-                        }
+                    if (!reconnectAfterLoss &&
+                        (!previouslyLive || reconnectStartedAtMillis == 0L)
+                    ) {
+                        reconnectStartedAtMillis = SystemClock.elapsedRealtime()
                     }
+                    reconnectAfterLoss = true
+                    scheduleSavedReconnect(generation, bike.name)
                 }
 
                 override fun onUnavailable() {
@@ -186,6 +213,9 @@ class BikeConnectionController(context: Context) {
                         bike.name,
                         "The bike's Wi-Fi could not be joined",
                     )
+                    if (reconnectAfterLoss) {
+                        scheduleSavedReconnect(generation, bike.name)
+                    }
                 }
             }
             callback = next
@@ -202,9 +232,10 @@ class BikeConnectionController(context: Context) {
                     bike.name,
                     "The bike connected, but its password could not be secured",
                 )
-                return false
+                false
+            } else {
+                true
             }
-            true
         } catch (_: IllegalArgumentException) {
             current = BikeConnectionSnapshot(
                 BikeConnectionPhase.FAILED,
@@ -235,17 +266,50 @@ class BikeConnectionController(context: Context) {
             )
             return false
         }
-        return connect(NearbyBikeWifi(name, radio, -1, locked), password.orEmpty())
+        if (Build.VERSION.SDK_INT < 29) {
+            current = BikeConnectionSnapshot(
+                BikeConnectionPhase.FAILED,
+                name,
+                "This Android version cannot request the bike's Wi-Fi",
+            )
+            return false
+        }
+        val connected = beginConnection(
+            NearbyBikeWifi(name, radio, -1, locked),
+            password.orEmpty(),
+            reconnectingAfterLoss = reconnectAfterLoss,
+        )
+        if (!connected && reconnectAfterLoss) {
+            scheduleSavedReconnect(connectionGeneration, name)
+        }
+        return connected
+    }
+
+    fun markDashLive() {
+        previouslyLive = true
+        reconnectAttempt = 0
+        reconnectStartedAtMillis = SystemClock.elapsedRealtime()
     }
 
     fun disconnect() {
+        clearConnection(resetReconnect = true)
+        current = BikeConnectionSnapshot()
+    }
+
+    private fun clearConnection(resetReconnect: Boolean) {
         connectionGeneration++
+        cancelReconnect()
         callback?.let {
             runCatching { connectivity.unregisterNetworkCallback(it) }
         }
         callback = null
         network = null
-        current = BikeConnectionSnapshot()
+        if (resetReconnect) {
+            reconnectAttempt = 0
+            reconnectAfterLoss = false
+            reconnectStartedAtMillis = 0L
+            previouslyLive = false
+        }
     }
 
     fun close() {
@@ -276,6 +340,45 @@ class BikeConnectionController(context: Context) {
             runCatching { appContext.unregisterReceiver(it) }
         }
         scanReceiver = null
+    }
+
+    private fun scheduleSavedReconnect(generation: Int, bikeName: String) {
+        if (!reconnectAfterLoss || generation != connectionGeneration) return
+        cancelReconnect()
+        val now = SystemClock.elapsedRealtime()
+        if (reconnectStartedAtMillis == 0L) reconnectStartedAtMillis = now
+        val delay = DashReconnectPolicy.pause(
+            attempt = reconnectAttempt,
+            elapsedMillis = now - reconnectStartedAtMillis,
+            hasBeenLive = previouslyLive,
+            patient = autoReconnect,
+        )
+        if (delay == null) {
+            reconnectAfterLoss = false
+            current = BikeConnectionSnapshot(
+                BikeConnectionPhase.FAILED,
+                bikeName,
+                "Bike Wi-Fi reconnect stopped by the retry policy",
+            )
+            return
+        }
+        reconnectAttempt++
+        current = BikeConnectionSnapshot(
+            BikeConnectionPhase.RETRYING,
+            bikeName,
+            "Rejoining bike Wi-Fi (attempt $reconnectAttempt)",
+        )
+        reconnectRunnable = Runnable {
+            reconnectRunnable = null
+            if (generation == connectionGeneration && reconnectAfterLoss) {
+                reconnectSaved()
+            }
+        }.also { main.postDelayed(it, delay) }
+    }
+
+    private fun cancelReconnect() {
+        reconnectRunnable?.let(main::removeCallbacks)
+        reconnectRunnable = null
     }
 
     private fun hasLocationPermission(): Boolean =

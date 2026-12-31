@@ -322,9 +322,14 @@ if output stalls after starting.
   `platform/WifiJoiner.java`, `platform/Bike.java`, and
   `ui/screens/ConnectionKt.java` establish that the real dash path joins the
   bike Wi-Fi, discovers the radio, opens the dash protocol, and waits for
-  picture confirmation. `DashLink.keepConnected` is JADX-failed and its
-  Smali depends on the original `WifiJoiner`/`BikeNetwork`/`DashPorts`
-  protocol state, which is not present in the recreation.
+  picture confirmation. `DashLink.keepConnected` is JADX-failed; its Smali
+  shows the live-state elapsed clock and calls `Patience.pause` with
+  `hasBeenLive`, `Settings.autoConnect`, attempt count, and fatal state.
+- **Implemented from Smali:** `DashReconnectPolicy` now reproduces the
+  patient 2-second/75-second intervals and 10-minute/3-hour stopping limits,
+  plus the non-patient 1/2/4/8/15-second backoff and 60-attempt limit.
+  Saved-bike Wi-Fi recovery and in-session dash protocol retry use that shared
+  policy; the UI still distinguishes joined Wi-Fi from a live dash.
 - **Implemented:** replaced the active `MusicListener.java` placeholder with
   a notification-listener/media-session bridge. It observes active
   `MediaController` sessions, selects a playing/metadata-bearing session,
@@ -336,16 +341,14 @@ if output stalls after starting.
   notification-listener settings boundary. The Compose dashboard now opens
   the same notification-listener settings path when access is unavailable.
 
-This live dashboard batch is **Partial**: GPS speed/state and song metadata
-are connected in source, but no Android device was available to validate
-them. The Wi-Fi, sign-in, opening, and picture transport phases are
-implemented but unverified on hardware. An encoded picture source, complete
-picture rendering/confirmation lifecycle, command transport, protocol retry
-state, and post-sign-in reconnect behavior remain blocked by the larger
-failed `DashLink.keepConnected`/`DashTalk` state machine. Saved bike
-passwords now use the original AndroidKeyStore AES/GCM alias and format;
-automatic reconnect still stops safely when the sealed password cannot be
-opened.
+This live dashboard batch is **Partial**: GPS speed/state, media metadata,
+recovered HOME/SPEED/MUSIC input, and the picture producer/transport lifecycle
+are connected in source. Retry policy follows the recovered `Patience` branches.
+The remaining dashboard views/artwork are not ported, and no compatible
+Android device or dash was available to validate Wi-Fi, commands, or picture
+transfer at runtime. Saved bike passwords use the original AndroidKeyStore
+AES/GCM alias and format; reconnect stops safely when the sealed password
+cannot be opened.
 
 ## Incomplete or not testable
 
