@@ -523,7 +523,13 @@ private fun MainNavigation(
                     patient = settingsStore.autoConnect(),
                 )
             } else {
-                dashProtocol.stop()
+                dashProtocol.stop(
+                    preserveReconnect = bikeConnection.phase in setOf(
+                        com.siva.reautoshare.platform.BikeConnectionPhase.CONNECTING,
+                        com.siva.reautoshare.platform.BikeConnectionPhase.LOST,
+                        com.siva.reautoshare.platform.BikeConnectionPhase.RETRYING,
+                    ),
+                )
             }
             dashProtocolState = dashProtocol.snapshot()
             val dashIsLive = dashProtocolState.phase in setOf(
@@ -616,7 +622,10 @@ private fun MainNavigation(
                     },
                 )
             }.getOrElse {
-                onMessage("This phone can't make video the dash understands")
+                val message = "This phone can't make video the dash understands"
+                if (dashProtocol.pictureFailed(message, dashProtocolSession)) {
+                    onMessage(message)
+                }
                 null
             }
             if (encoder != null) {
@@ -631,15 +640,21 @@ private fun MainNavigation(
                             break
                         }
                         val now = System.nanoTime() / 1_000_000L
-                        if (dashProtocol.mayDrawPicture(now)) {
+                        if (dashProtocol.mayDrawPicture(now, dashProtocolSession)) {
                             encoder.draw()
-                            dashProtocol.markPictureDrawn(now)
+                            dashProtocol.markPictureDrawn(now, dashProtocolSession)
                         }
                         delay(20L)
                     }
                 } catch (_: IllegalStateException) {
-                    dashProtocol.pictureFailed("The dash picture encoder stopped")
-                    onMessage("The dash picture encoder stopped")
+                    val message = "The dash picture encoder stopped"
+                    if (dashProtocol.pictureFailed(
+                            message,
+                            dashProtocolSession,
+                        )
+                    ) {
+                        onMessage(message)
+                    }
                 } finally {
                     encoder.close()
                 }
@@ -1301,12 +1316,14 @@ private fun DashScreen(
             protocol.message ?: "Opening the dash"
         protocol.phase == DashProtocolPhase.RETRYING ->
             protocol.message ?: "Reconnecting to the dash"
+        protocol.phase == DashProtocolPhase.DISCONNECTED ->
+            protocol.message ?: "The dash protocol connection was lost"
         protocol.phase == DashProtocolPhase.SIGNED_IN ->
             "Dash protocol signed in"
         bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED ->
             "Bike Wi-Fi joined; waiting for dash protocol"
         bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.CONNECTING ->
-            "Joining the bike's Wi-Fi"
+            bikeConnection.message ?: "Joining the bike's Wi-Fi"
         bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.LOST ->
             "Bike Wi-Fi disconnected"
         bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.RETRYING ->

@@ -15,8 +15,11 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import java.net.Inet4Address
+import java.net.InetAddress
 
 data class NearbyBikeWifi(
     val name: String,
@@ -41,6 +44,9 @@ data class BikeConnectionSnapshot(
     val message: String? = null,
 )
 
+internal fun hasIpv4Address(addresses: Iterable<InetAddress>): Boolean =
+    addresses.any { it is Inet4Address }
+
 /**
  * Implements the recoverable WifiJoiner boundary. A joined Android network is
  * not reported as a live dash until the missing DashLink protocol confirms it.
@@ -49,6 +55,9 @@ class BikeConnectionController(context: Context) {
     private val appContext = context.applicationContext
     private val wifi = appContext.getSystemService(WifiManager::class.java)
     private val connectivity = appContext.getSystemService(ConnectivityManager::class.java)
+    private val wakeLock = appContext.getSystemService(PowerManager::class.java)
+        ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "REAutoShare:joined")
+        ?.apply { setReferenceCounted(false) }
     private val main = Handler(Looper.getMainLooper())
     private val preferences = appContext.getSharedPreferences("bike_connection", Context.MODE_PRIVATE)
     private val passwords = BikePasswordStore(appContext)
@@ -175,17 +184,22 @@ class BikeConnectionController(context: Context) {
             val next = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(available: Network) {
                     if (generation != connectionGeneration) return
-                    cancelReconnect()
                     network = available
-                    reconnectAfterLoss = false
-                    if (!previouslyLive) {
-                        reconnectStartedAtMillis = SystemClock.elapsedRealtime()
-                    }
                     current = BikeConnectionSnapshot(
-                        BikeConnectionPhase.WIFI_CONNECTED,
+                        BikeConnectionPhase.CONNECTING,
                         bike.name,
-                        "Bike Wi-Fi joined; waiting for the dash protocol",
+                        "Bike Wi-Fi is associated; waiting for an IPv4 address",
                     )
+                    connectivity.getLinkProperties(available)?.let {
+                        markNetworkReady(generation, bike.name, available, it)
+                    }
+                }
+
+                override fun onLinkPropertiesChanged(
+                    changed: Network,
+                    linkProperties: android.net.LinkProperties,
+                ) {
+                    markNetworkReady(generation, bike.name, changed, linkProperties)
                 }
 
                 override fun onLost(lost: Network) {
@@ -251,6 +265,29 @@ class BikeConnectionController(context: Context) {
             )
             false
         }
+    }
+
+    private fun markNetworkReady(
+        generation: Int,
+        bikeName: String,
+        readyNetwork: Network,
+        linkProperties: android.net.LinkProperties,
+    ) {
+        if (generation != connectionGeneration || network != readyNetwork) return
+        if (!hasIpv4Address(linkProperties.linkAddresses.map { it.address })) return
+        if (current.phase == BikeConnectionPhase.WIFI_CONNECTED) return
+
+        cancelReconnect()
+        reconnectAfterLoss = false
+        if (!previouslyLive) {
+            reconnectStartedAtMillis = SystemClock.elapsedRealtime()
+        }
+        wakeLock?.acquire(30_000L)
+        current = BikeConnectionSnapshot(
+            BikeConnectionPhase.WIFI_CONNECTED,
+            bikeName,
+            "Bike Wi-Fi joined; waiting for the dash protocol",
+        )
     }
 
     fun reconnectSaved(): Boolean {

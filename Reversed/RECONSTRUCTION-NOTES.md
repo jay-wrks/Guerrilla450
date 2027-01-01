@@ -316,8 +316,10 @@ if output stalls after starting.
   recoverable `SetupScreenKt`/`WifiJoiner` setup boundary: scan `RE_` Wi-Fi,
   select SSID/BSSID, accept a password, request the network with
   `WifiNetworkSpecifier`, and expose connecting/joined/lost/failed states.
-  A joined Android network is still reported as Wi-Fi-only until `DashLink`
-  confirms the protocol.
+  Association remains `CONNECTING` until `LinkProperties` contains IPv4, as
+  `WifiJoiner` requires before announcing `Joined`; then its 30-second wake
+  lock is acquired. A joined Android network is still reported as Wi-Fi-only
+  until `DashLink` confirms the protocol.
 - **Smali/source verified:** `DashPorts.java` and `DashTalk.smali` establish
   UDP sockets on local ports 2000/2002, picture port 5000, network-bound
   sockets, alternating broadcast/direct greeting targets, and the
@@ -336,7 +338,11 @@ if output stalls after starting.
   patient 2-second/75-second intervals and 10-minute/3-hour stopping limits,
   plus the non-patient 1/2/4/8/15-second backoff and 60-attempt limit.
   Saved-bike Wi-Fi recovery and in-session dash protocol retry use that shared
-  policy; the UI still distinguishes joined Wi-Fi from a live dash.
+  policy across Wi-Fi `Network` replacement. UDP I/O failures now invalidate
+  the active session and enter retryable `DISCONNECTED`; picture callbacks
+  are session-scoped so stale encoder work cannot alter a newer session.
+  Fatal encoder failures close/invalidate the session and remain `FAILED`.
+  The UI still distinguishes joined Wi-Fi from a live dash.
 - **Implemented:** replaced the active `MusicListener.java` placeholder with
   a notification-listener/media-session bridge. It observes active
   `MediaController` sessions, selects a playing/metadata-bearing session,
@@ -392,9 +398,12 @@ cannot be opened.
 
 - Live crash detection and dispatch are blocked by the missing original
   `MotionFeed`/`CrashAlert` owner and settings/contact integration.
-- Route following, weather/map services, and scenery-based share images/video
-  remain blocked by missing verified backend contracts and map-tile/scenery
-  runtime owners. No replacement endpoint or generated content is supplied.
+- Route following, map tiles, and scenery-based share images/video remain
+  unavailable because their service/runtime owners are not connected in this
+  recreation. The Open-Meteo endpoint and request parameters are verified in
+  `platform/Servers.java` and `core/ride/OpenMeteo.java`, but the original
+  `RainWatch`/`RainScene` state graph is not yet connected to the dashboard;
+  no forecast is fabricated.
 - Original Play licensing and app-protection components were not copied.
 - APK compilation and unit tests do not validate runtime permissions,
   notifications, storage encryption, Wi-Fi/dash communication, or hardware
