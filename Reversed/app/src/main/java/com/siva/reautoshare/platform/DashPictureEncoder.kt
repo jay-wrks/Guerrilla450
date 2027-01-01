@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import java.io.IOException
 import java.nio.ByteBuffer
 
@@ -126,10 +127,13 @@ class DashPictureEncoder(
         }
         val handler = Handler(worker.looper)
         var lastFailure: Throwable? = null
-        for (info in MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos) {
-            if (!info.isEncoder || info.isAlias ||
-                !info.supportedTypes.any { it.equals("video/avc", ignoreCase = true) }
-            ) continue
+        val candidates = MediaCodecList(0).codecInfos
+            .filter { info ->
+                info.isEncoder && !info.isAlias &&
+                    info.supportedTypes.any { it.equals("video/avc", ignoreCase = true) }
+            }
+            .sortedByDescending(MediaCodecInfo::isHardwareAccelerated)
+        for (info in candidates) {
             for (ask in Ask.entries) {
                 var candidate: MediaCodec? = null
                 var input: android.view.Surface? = null
@@ -144,6 +148,7 @@ class DashPictureEncoder(
                     surface = input!!
                     candidate = null
                     input = null
+                    Log.i(TAG, "Using ${info.name} for AVC (${ask.name})")
                     return
                 } catch (failure: IOException) {
                     lastFailure = failure
@@ -170,7 +175,7 @@ class DashPictureEncoder(
             setInteger(MediaFormat.KEY_PROFILE, 1)
             setInteger("max-bframes", 0)
             if (ask.exact) {
-                setInteger("level", 4096)
+                setInteger("level", MediaCodecInfo.CodecProfileLevel.AVCLevel21)
                 setInteger("bitrate-mode", 2)
             }
             if (ask.quick) {
@@ -206,6 +211,7 @@ class DashPictureEncoder(
     }
 
     private companion object {
+        const val TAG = "DashPictureEncoder"
         const val OUTPUT_STALL_NANOS = 5_000_000_000L
     }
 }

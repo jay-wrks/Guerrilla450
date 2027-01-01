@@ -8,7 +8,9 @@ internal object DashReconnectPolicy {
         elapsedMillis: Long,
         hasBeenLive: Boolean,
         patient: Boolean,
+        stopRetrying: Boolean = false,
     ): Long? {
+        if (stopRetrying) return null
         if (patient) {
             val stopAfter = if (hasBeenLive) THREE_HOURS_MILLIS else TEN_MINUTES_MILLIS
             if (elapsedMillis >= stopAfter) return null
@@ -22,6 +24,14 @@ internal object DashReconnectPolicy {
         }
     }
 
+    fun shouldStopImmediately(
+        elapsedMillis: Long,
+        hasBeenLive: Boolean,
+        refused: Boolean,
+        noEncoder: Boolean,
+    ): Boolean = noEncoder || (!hasBeenLive && (refused || elapsedMillis < INITIAL_FAILURE_WINDOW_MILLIS))
+
+    private const val INITIAL_FAILURE_WINDOW_MILLIS = 40_000L
     private const val TEN_MINUTES_MILLIS = 600_000L
     private const val THREE_HOURS_MILLIS = 10_800_000L
     private const val MAX_BACKOFF_ATTEMPTS = 60

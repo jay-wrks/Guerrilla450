@@ -69,6 +69,7 @@ class BikeConnectionController(context: Context) {
     private var reconnectRunnable: Runnable? = null
     private var reconnectAttempt = 0
     private var reconnectAfterLoss = false
+    private var reconnectSuppressed = false
     private var reconnectStartedAtMillis = 0L
     private var previouslyLive = false
 
@@ -212,6 +213,11 @@ class BikeConnectionController(context: Context) {
                         bike.name,
                         "Bike Wi-Fi disconnected",
                     )
+                    if (reconnectSuppressed) {
+                        reconnectAfterLoss = false
+                        cancelReconnect()
+                        return
+                    }
                     if (!reconnectAfterLoss &&
                         (!previouslyLive || reconnectStartedAtMillis == 0L)
                     ) {
@@ -223,7 +229,7 @@ class BikeConnectionController(context: Context) {
 
                 override fun onUnavailable() {
                     if (generation != connectionGeneration) return
-                    val retry = reconnectAfterLoss
+                    val retry = reconnectAfterLoss && !reconnectSuppressed
                     clearConnection(resetReconnect = false)
                     current = BikeConnectionSnapshot(
                         BikeConnectionPhase.FAILED,
@@ -304,6 +310,7 @@ class BikeConnectionController(context: Context) {
     }
 
     fun reconnectSaved(): Boolean {
+        if (reconnectSuppressed) return false
         val name = preferences.getString(KEY_NAME, null) ?: return false
         val radio = preferences.getString(KEY_RADIO, "") ?: ""
         val locked = preferences.getBoolean(KEY_LOCKED, false)
@@ -341,6 +348,19 @@ class BikeConnectionController(context: Context) {
         reconnectStartedAtMillis = SystemClock.elapsedRealtime()
     }
 
+    fun stopAutomaticReconnectAfterDashFailure() {
+        reconnectSuppressed = true
+        reconnectAfterLoss = false
+        cancelReconnect()
+        if (current.phase == BikeConnectionPhase.RETRYING) {
+            current = BikeConnectionSnapshot(
+                BikeConnectionPhase.FAILED,
+                current.wifiName,
+                "Bike Wi-Fi retry stopped after dash failure",
+            )
+        }
+    }
+
     fun disconnect() {
         clearConnection(resetReconnect = true)
         current = BikeConnectionSnapshot()
@@ -358,6 +378,7 @@ class BikeConnectionController(context: Context) {
         if (resetReconnect) {
             reconnectAttempt = 0
             reconnectAfterLoss = false
+            reconnectSuppressed = false
             reconnectStartedAtMillis = 0L
             previouslyLive = false
         }
@@ -394,7 +415,9 @@ class BikeConnectionController(context: Context) {
     }
 
     private fun scheduleSavedReconnect(generation: Int, bikeName: String) {
-        if (!reconnectAfterLoss || generation != connectionGeneration) return
+        if (reconnectSuppressed || !reconnectAfterLoss ||
+            generation != connectionGeneration
+        ) return
         cancelReconnect()
         val now = SystemClock.elapsedRealtime()
         if (reconnectStartedAtMillis == 0L) reconnectStartedAtMillis = now

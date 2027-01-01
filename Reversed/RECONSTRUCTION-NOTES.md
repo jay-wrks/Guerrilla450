@@ -262,6 +262,23 @@ sample ride, route, cost, server response, or fallback state was invented.
     with field 6/18 value 85. The recreation handles those acknowledgements
     on the non-sign-in fields and exposes `PICTURE_PARTIAL`/
     `PICTURE_CONFIRMED` states.
+- **Video transport correction:** the reconstructed IDR preparation had an
+  extra Annex-B start code before the SPS. That made the first FU-A payload
+  start `1c 80` (NAL type 0). It now matches the original `PictureStream`
+  ordering—raw SPS, start-code/PPS, start-code/IDR—and the regression test
+  checks the first packet's FU-A/SPS header. The AVC encoder is hardware-first
+  as in the original `PictureEncoder`. The H.264 SPS/PPS/IDR NAL reference
+  priority and level are normalized to NavDash's documented Royal stream
+  (`NRI=1`, Baseline level 2.1); this intentionally differs from the
+  decompiled Android app's level-4.1 SPS rewrite and still needs real-dash
+  confirmation.
+- **Live test after correction:** the phone completed sign-in and sent a
+  9,648-byte keyframe in eight RTP packets; its first payload begins
+  `3c 87 42 00 15`, matching the NavDash Royal FU-A/SPS signature. The first
+  test interval had no full-picture acknowledgement, but the user then
+  confirmed the bike dash is showing the expected menu. Menu display is
+  hardware-verified; songs/maps are not yet verified. The phone reports
+  notification access is missing and no ride route is planned.
 
 The current ride implementation is **Partial**: Android-delivered GPS fixes
 can now produce original-format track and summary files, and cost/GPX actions
@@ -337,12 +354,23 @@ if output stalls after starting.
 - **Implemented from Smali:** `DashReconnectPolicy` now reproduces the
   patient 2-second/75-second intervals and 10-minute/3-hour stopping limits,
   plus the non-patient 1/2/4/8/15-second backoff and 60-attempt limit.
+  It also honors `DashLink.keepConnected`'s immediate-stop conditions:
+  pre-live refusal, an initial failure within 40 seconds, and encoder failure.
+  A stopped pre-live session remains stopped until an explicit manual retry;
+  `hasBeenLive` is set only after full-picture confirmation. Sign-in acceptance
+  is latched per protocol session so the opening/picture phases cannot erase
+  it before the greeting coroutine wakes.
+  `DashTalk.run`/`keepOpen` also require a 1-second phone-status heartbeat, a
+  30-second clock update, a 250-ms picture-coming phrase, and a 1-second
+  selected route-card keepalive; these session-scoped packets are now sent.
   Saved-bike Wi-Fi recovery and in-session dash protocol retry use that shared
   policy across Wi-Fi `Network` replacement. UDP I/O failures now invalidate
   the active session and enter retryable `DISCONNECTED`; picture callbacks
   are session-scoped so stale encoder work cannot alter a newer session.
   Fatal encoder failures close/invalidate the session and remain `FAILED`.
-  The UI still distinguishes joined Wi-Fi from a live dash.
+  The UI distinguishes joined Wi-Fi from a live dash, exposes greeting/key
+  handshake stages, and shows the original recovery guidance for a silent or
+  refusing dash.
 - **Implemented:** replaced the active `MusicListener.java` placeholder with
   a notification-listener/media-session bridge. It observes active
   `MediaController` sessions, selects a playing/metadata-bearing session,
@@ -357,11 +385,15 @@ if output stalls after starting.
 This live dashboard batch is **Partial**: GPS speed/state, media metadata,
 recovered HOME/SPEED/MUSIC input, and the picture producer/transport lifecycle
 are connected in source. Retry policy follows the recovered `Patience` branches.
-The remaining dashboard views/artwork are not ported, and no compatible
-Android device or dash was available to validate Wi-Fi, commands, or picture
-transfer at runtime. Saved bike passwords use the original AndroidKeyStore
-AES/GCM alias and format; reconnect stops safely when the sealed password
-cannot be opened.
+On a Motorola Edge 50 Pro, the Royal Enfield companion process was found
+restarting through its notification-listener service; the user uninstalled it.
+After the heartbeat and sign-in-latch fixes, REAutoShare joined the bike Wi-Fi,
+sent picture packets, and held the association for at least 25 seconds, but the
+dash still did not acknowledge a full picture. A complete display is not yet
+verified; the original help recommends cycling the ignition and confirming
+Digital screen mode. The remaining dashboard views/artwork are not ported.
+Saved bike passwords use the original AndroidKeyStore AES/GCM alias and format;
+reconnect stops safely when the sealed password cannot be opened.
 
 ## Profile, papers, safety, and export
 

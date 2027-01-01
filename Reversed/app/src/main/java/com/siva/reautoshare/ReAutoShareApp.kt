@@ -732,10 +732,13 @@ private fun MainNavigation(
                         com.siva.reautoshare.platform.BikeConnectionPhase.CONNECTING,
                         com.siva.reautoshare.platform.BikeConnectionPhase.LOST,
                         com.siva.reautoshare.platform.BikeConnectionPhase.RETRYING,
-                    ),
+                    ) || dashProtocol.shouldStopBikeReconnect(),
                 )
             }
             dashProtocolState = dashProtocol.snapshot()
+            if (dashProtocol.shouldStopBikeReconnect()) {
+                bikeConnectionController.stopAutomaticReconnectAfterDashFailure()
+            }
             val dashIsLive = dashProtocolState.phase in setOf(
                 DashProtocolPhase.PICTURE_OPEN,
                 DashProtocolPhase.PICTURE_PENDING,
@@ -843,10 +846,10 @@ private fun MainNavigation(
                     }
                 }
             }
-            if (dashIsLive && !dashProtocolWasLive) {
+            if (dashProtocol.hasConfirmedPicture() && !dashProtocolWasLive) {
                 bikeConnectionController.markDashLive()
+                dashProtocolWasLive = true
             }
-            dashProtocolWasLive = dashIsLive
             dashProtocolSession = dashProtocol.sessionId()
             music = liveDashState.music()
             dashInputController.updateCalls(callSource.snapshot())
@@ -1903,6 +1906,12 @@ private fun DashScreen(
     var selectedBike by rememberSaveable { mutableStateOf<NearbyBikeWifi?>(null) }
     var password by remember { mutableStateOf("") }
     val connectionText = when {
+        protocol.phase == DashProtocolPhase.WAITING_FOR_DASH ->
+            protocol.message ?: "Starting the dash protocol"
+        protocol.phase == DashProtocolPhase.GREETING ->
+            protocol.message ?: "Greeting the dash"
+        protocol.phase == DashProtocolPhase.WAITING_FOR_KEY ->
+            protocol.message ?: "Waiting for the dash key"
         protocol.phase == DashProtocolPhase.FAILED ->
             protocol.message ?: "Dash protocol failed"
         protocol.phase == DashProtocolPhase.REFUSED ->
@@ -1940,6 +1949,17 @@ private fun DashScreen(
         connection.wifiName != null -> "Connected to ${connection.wifiName}; not a bike dash"
         else -> "Not connected"
     }
+    val protocolHelp = when (protocol.phase) {
+        DashProtocolPhase.TIMEOUT -> when (protocol.message) {
+            "The dash did not answer",
+            "The dash did not confirm a picture; retry stopped" ->
+                "Your phone joined its Wi-Fi, but the dash stayed silent. Close the Royal Enfield app, turn the key off and on, then connect again."
+            else -> null
+        }
+        DashProtocolPhase.REFUSED ->
+            "The Wi-Fi name has to match exactly, including capital letters. Pick the bike again from the list."
+        else -> null
+    }
     val musicText = when {
         !music.listenerAllowed -> "Allow notification access to read song metadata"
         music.title != null && music.artist != null -> "${music.title} · ${music.artist}"
@@ -1959,6 +1979,13 @@ private fun DashScreen(
             } else {
                 onMessage("Turn the key on and wait for the dash Wi-Fi")
             }
+        }
+        if (protocolHelp != null) {
+            Text(
+                protocolHelp,
+                color = Color(0xFF9CA4B7),
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
         if (!setupOpen) {
             OutlinedButton(
