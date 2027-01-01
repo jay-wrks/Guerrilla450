@@ -930,6 +930,8 @@ private fun MainNavigation(
                     protocol = dashProtocolState,
                     nearbyBikes = nearbyBikes,
                     liveRide = liveRide,
+                    locationAllowed = locationAllowed,
+                    onRequestLocation = onRequestLocation,
                     music = music,
                     units = units,
                     onMessage = onMessage,
@@ -940,12 +942,22 @@ private fun MainNavigation(
                         nearbyBikes = bikeConnectionController.scan { nearbyBikes = it }
                     },
                     onConnectBike = { bike, password ->
+                        dashProtocol.stop()
                         dashProtocol.resetReconnectHistory()
+                        dashProtocolState = dashProtocol.snapshot()
+                        dashProtocolSession = dashProtocol.sessionId()
+                        dashProtocolWasLive = false
                         bikeConnectionController.connect(bike, password)
+                        bikeConnection = bikeConnectionController.snapshot()
                     },
                     onDisconnectBike = {
+                        dashProtocol.stop()
                         dashProtocol.resetReconnectHistory()
                         bikeConnectionController.disconnect()
+                        bikeConnection = bikeConnectionController.snapshot()
+                        dashProtocolState = dashProtocol.snapshot()
+                        dashProtocolSession = dashProtocol.sessionId()
+                        dashProtocolWasLive = false
                     },
                 )
                 2 -> if (selectedDevice == null) {
@@ -1299,6 +1311,26 @@ private fun shareGroupInvite(
     }
 }
 
+private fun liveSpeedText(
+    liveRide: LiveRideSnapshot,
+    units: String,
+    locationAllowed: Boolean,
+): String = when {
+    !locationAllowed -> "Location permission needed"
+    !liveRide.gps -> "Finding GPS"
+    !liveRide.speedAvailable -> "Speed unavailable"
+    else -> "${formatRideSpeed(liveRide.speedMetersPerSecond, units)} " +
+        if (units == "mi") "mph" else "km/h"
+}
+
+private fun liveDistanceText(liveRide: LiveRideSnapshot, units: String): String =
+    if (liveRide.active) {
+        "${formatRideDistance(liveRide.distanceMeters, units)} " +
+            if (units == "mi") "mi" else "km"
+    } else {
+        "—"
+    }
+
 @Composable
 private fun RideScreen(
     active: Boolean,
@@ -1340,12 +1372,11 @@ private fun RideScreen(
                 }
                 MetricCard(
                     "DISTANCE",
-                    "${formatRideDistance(liveRide.distanceMeters, units)} $units",
+                    liveDistanceText(liveRide, units),
                     Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "${formatRideSpeed(liveRide.speedMetersPerSecond, units)} " +
-                        if (units == "mi") "mph" else "km/h",
+                    liveSpeedText(liveRide, units, locationAllowed),
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center,
                     color = Color(0xFF9CA4B7),
@@ -1601,6 +1632,8 @@ private fun DashScreen(
     protocol: DashProtocolSnapshot,
     nearbyBikes: List<NearbyBikeWifi>,
     liveRide: LiveRideSnapshot,
+    locationAllowed: Boolean,
+    onRequestLocation: () -> Unit,
     music: MusicSnapshot,
     units: String,
     onMessage: (String) -> Unit,
@@ -1741,16 +1774,19 @@ private fun DashScreen(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard(
                 "SPEED",
-                "${formatRideSpeed(liveRide.speedMetersPerSecond, units)} " +
-                    if (units == "mi") "mph" else "km/h",
+                liveSpeedText(liveRide, units, locationAllowed),
                 Modifier.weight(1f),
             )
             MetricCard(
                 "DISTANCE",
-                "${formatRideDistance(liveRide.distanceMeters, units)} " +
-                    if (units == "mi") "mi" else "km",
+                liveDistanceText(liveRide, units),
                 Modifier.weight(1f),
             )
+        }
+        if (!locationAllowed) {
+            TextButton(onClick = onRequestLocation, modifier = Modifier.fillMaxWidth()) {
+                Text("Allow location for live GPS")
+            }
         }
         ActionCard("Follow the beat", musicText) {
             if (music.listenerAllowed) {

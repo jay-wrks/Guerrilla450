@@ -102,7 +102,10 @@ class DashProtocolClient(context: Context) {
         } else if (sameRetryTarget && canRetryCurrentState()) {
             if (!reconnectDue(patient)) return true
         }
-        if (state.phase == DashProtocolPhase.FAILED && sameRetryTarget) return false
+        if (sameRetryTarget &&
+            (state.phase == DashProtocolPhase.FAILED ||
+                (state.phase == DashProtocolPhase.TIMEOUT && !canRetryCurrentState()))
+        ) return false
         if (retryWifiName != null && retryWifiName != wifiName) {
             resetReconnectHistoryLocked()
         }
@@ -189,6 +192,10 @@ class DashProtocolClient(context: Context) {
             )
             else -> DashProtocolSnapshot()
         }
+        if (!preserveReconnect) {
+            resetReconnectHistoryLocked()
+            retryWifiName = null
+        }
     }
 
     fun resetReconnectHistory() = synchronized(lock) {
@@ -199,6 +206,8 @@ class DashProtocolClient(context: Context) {
     fun close() = synchronized(lock) {
         if (!closed) sessionId++
         stopLocked()
+        resetReconnectHistoryLocked()
+        retryWifiName = null
         state = DashProtocolSnapshot()
         executor.shutdownNow()
     }
@@ -215,21 +224,20 @@ class DashProtocolClient(context: Context) {
     }
 
     fun pictureFailed(message: String, expectedSessionId: Long): Boolean =
-        synchronized(lock) {
-            if (!closed && expectedSessionId == sessionId) {
-                sessionId++
-                stopLocked()
-                state = DashProtocolSnapshot(
-                    DashProtocolPhase.FAILED,
-                    message,
-                    signedIn = true,
-                )
-                synchronized(signal) { signal.notifyAll() }
-                true
-            } else {
-                false
-            }
-        }
+        synchronized(lock) { failSessionLocked(expectedSessionId, message) }
+
+    private fun failSessionLocked(expectedSessionId: Long, message: String): Boolean {
+        if (closed || expectedSessionId != sessionId) return false
+        sessionId++
+        stopLocked()
+        state = DashProtocolSnapshot(
+            DashProtocolPhase.FAILED,
+            message,
+            signedIn = true,
+        )
+        synchronized(signal) { signal.notifyAll() }
+        return true
+    }
 
     /**
      * Sends an already encoded Annex-B H.264 stream using the original
@@ -250,10 +258,9 @@ class DashProtocolClient(context: Context) {
                 val packets = pictureStream!!.packets(frame.data, frame.timeMillis)
                 if (packets.isEmpty()) {
                     if (frame.codecConfig) return true
-                    state = DashProtocolSnapshot(
-                        DashProtocolPhase.FAILED,
+                    failSessionLocked(
+                        expectedSessionId,
                         "The encoded picture contained no sendable packets",
-                        signedIn = true,
                     )
                     return false
                 }
@@ -323,12 +330,19 @@ class DashProtocolClient(context: Context) {
         if (isActiveSession(expectedSession) &&
             state.phase != DashProtocolPhase.SIGNED_IN
         ) {
-            setStateForSession(expectedSession, DashProtocolSnapshot(
-                DashProtocolPhase.TIMEOUT,
+            timeoutSession(
+                expectedSession,
                 if (answered) "The dash refused the sign-in" else "The dash did not answer",
-            ))
-            synchronized(signal) { signal.notifyAll() }
+            )
         }
+    }
+
+    private fun timeoutSession(expectedSession: Long, message: String) = synchronized(lock) {
+        if (closed || sessionId != expectedSession) return@synchronized
+        sessionId++
+        stopLocked()
+        state = DashProtocolSnapshot(DashProtocolPhase.TIMEOUT, message)
+        synchronized(signal) { signal.notifyAll() }
     }
 
     private fun awaitSignedInOrRefusal(timeoutMs: Long, expectedSession: Long): Boolean {
@@ -518,11 +532,10 @@ class DashProtocolClient(context: Context) {
                     ) return
                     if (!isActiveSession(expectedSession)) return
                 } catch (_: Exception) {
-                    state = DashProtocolSnapshot(
-                        DashProtocolPhase.FAILED,
+                    failSessionLocked(
+                        expectedSession,
                         "The dash sign-in key could not be created",
                     )
-                    synchronized(signal) { signal.notifyAll() }
                 }
             }
         }
@@ -541,7 +554,10 @@ class DashProtocolClient(context: Context) {
     private fun openDash(expectedSession: Long) {
         if (!isActiveSession(expectedSession)) return
         val socket = sockets.firstOrNull() ?: return
-        val address = networkInfo(network) ?: return
+        val address = networkInfo(network) ?: run {
+            disconnectForRetry(expectedSession, "The bike Wi-Fi route disappeared")
+            return
+        }
         if (!setStateForSession(
                 expectedSession,
                 DashProtocolSnapshot(

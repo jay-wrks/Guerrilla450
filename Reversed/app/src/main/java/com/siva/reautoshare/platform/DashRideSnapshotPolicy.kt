@@ -22,6 +22,11 @@ internal object DashRideSnapshotPolicy {
                 liveGps.ready -> liveGps.speedMetersPerSecond
                 else -> 0.0f
             },
+            speedAvailable = when {
+                useRecordedRide -> recordedRide.speedAvailable
+                liveGps.ready -> liveGps.speedAvailable
+                else -> false
+            },
             lastFixMillis = when {
                 useRecordedRide -> recordedRide.lastFixMillis
                 liveGps.ready -> liveGps.fixMillis

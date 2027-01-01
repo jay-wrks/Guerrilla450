@@ -103,6 +103,32 @@ class DashInputControllerTest {
         assertEquals(PHONE_DEVICE_ID, controller.snapshot().selectedDeviceId)
     }
 
+    @Test
+    fun unsupportedMusicControlsAreShownInsteadOfFlashedAsSuccessful() {
+        val controller = controller(sendMusicKey = { false })
+        openView(controller, ringIndex = 3)
+
+        controller.hear(5)
+
+        assertEquals(
+            "This player doesn't support play/pause",
+            controller.snapshot().activeControlMessage(1_000L),
+        )
+    }
+
+    @Test
+    fun unavailableYoutubeSessionIsReportedOnTheYoutubeView() {
+        val controller = controller(sendVideoKey = { false })
+        openView(controller, ringIndex = 4)
+
+        controller.hear(5)
+
+        assertEquals(
+            "YouTube can't perform that control",
+            controller.snapshot().activeControlMessage(1_000L),
+        )
+    }
+
     private fun openView(controller: DashInputController, ringIndex: Int) {
         repeat(ringIndex) { controller.hear(19) }
         controller.hear(5)
@@ -111,12 +137,13 @@ class DashInputControllerTest {
     private fun controller(
         clock: () -> Long = { 1_000L },
         sendMusicKey: (Int) -> Boolean = { true },
+        sendVideoKey: (Int) -> Boolean = { true },
         callActions: DashCallActions = RecordingCallActions(),
         playTestSound: () -> Boolean = { true },
     ) = DashInputController(
         musicKeyAction = sendMusicKey,
         adjustVolume = { true },
-        sendVideoKey = { true },
+        sendVideoKey = sendVideoKey,
         callActions = callActions,
         playTestSound = playTestSound,
         checkDevices = { true },

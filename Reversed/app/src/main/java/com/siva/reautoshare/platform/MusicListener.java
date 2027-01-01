@@ -205,7 +205,12 @@ public final class MusicListener extends NotificationListenerService {
         if (title == null) title = app;
         if (artist == null) artist = "";
         if (playing && !title.equals(app)) {
-            preferences.edit().putString(KEY_LAST_PACKAGE, chosen.getPackageName()).apply();
+            preferences.edit()
+                    .putString(KEY_LAST_PACKAGE, chosen.getPackageName())
+                    .putString(LiveDashState.KEY_LAST_TITLE, title)
+                    .putString(LiveDashState.KEY_LAST_ARTIST, artist)
+                    .putString(LiveDashState.KEY_LAST_APP, app)
+                    .apply();
         }
         getSharedPreferences("music_state", MODE_PRIVATE).edit()
                 .putBoolean(LiveDashState.KEY_ALLOWED, true)
@@ -227,6 +232,7 @@ public final class MusicListener extends NotificationListenerService {
             PlaybackState playback = controller.getPlaybackState();
             boolean playing = playback != null &&
                     playback.getState() == PlaybackState.STATE_PLAYING;
+            if (!supportsKey(playback, key)) return false;
             switch (key) {
                 case 0:
                     if (playing) {
@@ -280,6 +286,7 @@ public final class MusicListener extends NotificationListenerService {
         PlaybackState playback = controller.getPlaybackState();
         boolean playing = playback != null &&
                 playback.getState() == PlaybackState.STATE_PLAYING;
+        if (!supportsKey(playback, key)) return false;
         switch (key) {
             case 0:
                 if (playing) {
@@ -393,6 +400,27 @@ public final class MusicListener extends NotificationListenerService {
         if (playback == null) return 1.0f;
         float speed = playback.getPlaybackSpeed();
         return speed > 0.0f ? speed : 1.0f;
+    }
+
+    private static boolean supportsKey(PlaybackState playback, int key) {
+        if (playback == null) return false;
+        long actions = playback.getActions();
+        switch (key) {
+            case 0:
+                return playback.getState() == PlaybackState.STATE_PLAYING
+                        ? (actions & (PlaybackState.ACTION_PAUSE |
+                                PlaybackState.ACTION_PLAY_PAUSE)) != 0
+                        : (actions & (PlaybackState.ACTION_PLAY |
+                                PlaybackState.ACTION_PLAY_PAUSE)) != 0;
+            case 1:
+                return (actions & PlaybackState.ACTION_SKIP_TO_NEXT) != 0;
+            case 2:
+                return (actions & PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0;
+            case 3:
+                return (actions & PlaybackState.ACTION_PAUSE) != 0;
+            default:
+                return false;
+        }
     }
 
     private String applicationLabel(String packageName) {

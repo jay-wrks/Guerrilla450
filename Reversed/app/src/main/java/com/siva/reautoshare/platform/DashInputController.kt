@@ -50,6 +50,8 @@ data class DashInputSnapshot(
     val controlsAtMillis: Long = 0L,
     val testedAtMillis: Long = 0L,
     val devicesCheckedAtMillis: Long = 0L,
+    val controlMessage: String? = null,
+    val controlMessageAtMillis: Long = 0L,
     val volumeLevel: Float? = null,
     val phoneBatteryPercent: Int? = null,
     val phoneBatteryLow: Boolean = false,
@@ -63,10 +65,17 @@ data class DashInputSnapshot(
     fun musicBeside(nowMillis: Long) =
         musicBesideAtMillis != 0L && nowMillis - musicBesideAtMillis < MUSIC_BESIDE_MILLIS
 
+    fun activeControlMessage(nowMillis: Long) =
+        controlMessage.takeIf {
+            controlMessageAtMillis != 0L &&
+                nowMillis - controlMessageAtMillis in 0L until CONTROL_MESSAGE_MILLIS
+        }
+
     private companion object {
         const val DEFAULT_MAP_ZOOM = 14
         const val DEVICE_CONTROLS_MILLIS = 6_000L
         const val MUSIC_BESIDE_MILLIS = 6_000L
+        const val CONTROL_MESSAGE_MILLIS = 6_000L
     }
 }
 
@@ -292,7 +301,16 @@ class DashInputController internal constructor(
             else -> return
         }
         if (sendVideoKey(key)) {
-            current = before.copy(chosenAtMillis = clock())
+            current = before.copy(
+                chosenAtMillis = clock(),
+                controlMessage = null,
+                controlMessageAtMillis = 0L,
+            )
+        } else {
+            current = before.copy(
+                controlMessage = "YouTube can't perform that control",
+                controlMessageAtMillis = clock(),
+            )
         }
     }
 
@@ -411,13 +429,35 @@ class DashInputController internal constructor(
 
     private fun sendMusicKey(before: DashInputSnapshot, key: Int) {
         if (musicKeyAction(key)) {
-            current = before.copy(chosenAtMillis = clock())
+            current = before.copy(
+                chosenAtMillis = clock(),
+                controlMessage = null,
+                controlMessageAtMillis = 0L,
+            )
+        } else {
+            current = before.copy(
+                controlMessage = when (key) {
+                    MUSIC_PREVIOUS -> "This player doesn't support previous"
+                    MUSIC_NEXT -> "This player doesn't support next"
+                    else -> "This player doesn't support play/pause"
+                },
+                controlMessageAtMillis = clock(),
+            )
         }
     }
 
     private fun sendVolume(before: DashInputSnapshot, steps: Int) {
         if (adjustVolume(steps)) {
-            current = before.copy(chosenAtMillis = clock())
+            current = before.copy(
+                chosenAtMillis = clock(),
+                controlMessage = null,
+                controlMessageAtMillis = 0L,
+            )
+        } else {
+            current = before.copy(
+                controlMessage = "Phone volume is unavailable",
+                controlMessageAtMillis = clock(),
+            )
         }
     }
 

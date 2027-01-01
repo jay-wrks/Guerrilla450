@@ -16,11 +16,13 @@ class DashRideSnapshotPolicyTest {
             distanceMeters = 240.0,
             lastFixMillis = 9_000L,
             recordingSession = true,
+            speedAvailable = true,
         )
         val liveGps = LiveDashGpsSnapshot(
             ready = true,
             speedMetersPerSecond = 2.0f,
             fixMillis = 9_500L,
+            speedAvailable = true,
         )
 
         val result = DashRideSnapshotPolicy.merge(recorded, liveGps, 10_000L)
@@ -39,11 +41,13 @@ class DashRideSnapshotPolicyTest {
             distanceMeters = 240.0,
             lastFixMillis = 1_000L,
             recordingSession = true,
+            speedAvailable = true,
         )
         val liveGps = LiveDashGpsSnapshot(
             ready = true,
             speedMetersPerSecond = 2.0f,
             fixMillis = 9_500L,
+            speedAvailable = true,
         )
 
         val result = DashRideSnapshotPolicy.merge(recorded, liveGps, 10_000L)
@@ -63,6 +67,7 @@ class DashRideSnapshotPolicyTest {
             distanceMeters = 240.0,
             lastFixMillis = 1_000L,
             recordingSession = true,
+            speedAvailable = true,
         )
 
         val result = DashRideSnapshotPolicy.merge(recorded, LiveDashGpsSnapshot(), 10_000L)
@@ -70,5 +75,48 @@ class DashRideSnapshotPolicyTest {
         assertFalse(result.gps)
         assertEquals(0.0f, result.speedMetersPerSecond)
         assertEquals(0L, result.lastFixMillis)
+    }
+
+    @Test
+    fun freshGpsWithoutAReportedSpeedDoesNotClaimZeroSpeedIsKnown() {
+        val result = DashRideSnapshotPolicy.merge(
+            recordedRide = LiveRideSnapshot(
+                active = false,
+                gps = false,
+                speedMetersPerSecond = 0.0f,
+                distanceMeters = 0.0,
+                lastFixMillis = 0L,
+                speedAvailable = false,
+            ),
+            liveGps = LiveDashGpsSnapshot(
+                ready = true,
+                speedMetersPerSecond = 0.0f,
+                fixMillis = 9_500L,
+                speedAvailable = false,
+            ),
+            nowMillis = 10_000L,
+        )
+
+        assertTrue(result.gps)
+        assertFalse(result.speedAvailable)
+    }
+
+    @Test
+    fun restoredPausedRideKeepsItsDistanceWithoutClaimingFreshGps() {
+        val restored = LiveRideSnapshot(
+            active = true,
+            gps = false,
+            speedMetersPerSecond = 0.0f,
+            distanceMeters = 1_250.0,
+            lastFixMillis = 9_000L,
+            recordingSession = false,
+            speedAvailable = false,
+        )
+
+        val result = DashRideSnapshotPolicy.merge(restored, LiveDashGpsSnapshot(), 10_000L)
+
+        assertFalse(result.gps)
+        assertFalse(result.speedAvailable)
+        assertEquals(1_250.0, result.distanceMeters, 0.0)
     }
 }

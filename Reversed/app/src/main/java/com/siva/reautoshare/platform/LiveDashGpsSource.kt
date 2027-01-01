@@ -18,6 +18,7 @@ data class LiveDashGpsSnapshot(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val bearingDegrees: Float? = null,
+    val speedAvailable: Boolean = false,
 )
 
 class LiveDashGpsSource(context: Context) : AutoCloseable {
@@ -50,8 +51,11 @@ class LiveDashGpsSource(context: Context) : AutoCloseable {
                 val elapsedSinceFix =
                     (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000L
                 val fixMillis = System.currentTimeMillis() - elapsedSinceFix
+                val speedAvailable = location.hasSpeed() &&
+                    location.speed.isFinite() &&
+                    location.speed >= 0.0f
                 val speed = location.speed
-                    .takeIf { location.hasSpeed() && it >= MIN_MOVING_SPEED_METERS_PER_SECOND }
+                    .takeIf { speedAvailable && it >= MIN_MOVING_SPEED_METERS_PER_SECOND }
                     ?: 0.0f
                 lastFix = Fix(
                     fixMillis,
@@ -59,6 +63,7 @@ class LiveDashGpsSource(context: Context) : AutoCloseable {
                     location.latitude,
                     location.longitude,
                     location.bearing.takeIf { location.hasBearing() },
+                    speedAvailable,
                 )
             }
         }
@@ -95,6 +100,7 @@ class LiveDashGpsSource(context: Context) : AutoCloseable {
                 fix.latitude,
                 fix.longitude,
                 fix.bearingDegrees,
+                fix.speedAvailable,
             )
         } else {
             LiveDashGpsSnapshot()
@@ -123,6 +129,7 @@ class LiveDashGpsSource(context: Context) : AutoCloseable {
         val latitude: Double,
         val longitude: Double,
         val bearingDegrees: Float?,
+        val speedAvailable: Boolean,
     )
 
     private companion object {

@@ -206,6 +206,7 @@ class BikeConnectionController(context: Context) {
                     if (generation != connectionGeneration) return
                     if (network != lost) return
                     network = null
+                    releaseWakeLock()
                     current = BikeConnectionSnapshot(
                         BikeConnectionPhase.LOST,
                         bike.name,
@@ -222,13 +223,15 @@ class BikeConnectionController(context: Context) {
 
                 override fun onUnavailable() {
                     if (generation != connectionGeneration) return
+                    val retry = reconnectAfterLoss
+                    clearConnection(resetReconnect = false)
                     current = BikeConnectionSnapshot(
                         BikeConnectionPhase.FAILED,
                         bike.name,
                         "The bike's Wi-Fi could not be joined",
                     )
-                    if (reconnectAfterLoss) {
-                        scheduleSavedReconnect(generation, bike.name)
+                    if (retry) {
+                        scheduleSavedReconnect(connectionGeneration, bike.name)
                     }
                 }
             }
@@ -251,6 +254,7 @@ class BikeConnectionController(context: Context) {
                 true
             }
         } catch (_: IllegalArgumentException) {
+            clearConnection(resetReconnect = !reconnectingAfterLoss)
             current = BikeConnectionSnapshot(
                 BikeConnectionPhase.FAILED,
                 bike.name,
@@ -258,10 +262,19 @@ class BikeConnectionController(context: Context) {
             )
             false
         } catch (_: SecurityException) {
+            clearConnection(resetReconnect = !reconnectingAfterLoss)
             current = BikeConnectionSnapshot(
                 BikeConnectionPhase.FAILED,
                 bike.name,
                 "Android refused the bike Wi-Fi request",
+            )
+            false
+        } catch (_: IllegalStateException) {
+            clearConnection(resetReconnect = !reconnectingAfterLoss)
+            current = BikeConnectionSnapshot(
+                BikeConnectionPhase.FAILED,
+                bike.name,
+                "Android could not start the bike Wi-Fi request",
             )
             false
         }
@@ -341,6 +354,7 @@ class BikeConnectionController(context: Context) {
         }
         callback = null
         network = null
+        releaseWakeLock()
         if (resetReconnect) {
             reconnectAttempt = 0
             reconnectAfterLoss = false
@@ -416,6 +430,10 @@ class BikeConnectionController(context: Context) {
     private fun cancelReconnect() {
         reconnectRunnable?.let(main::removeCallbacks)
         reconnectRunnable = null
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
     }
 
     private fun hasLocationPermission(): Boolean =

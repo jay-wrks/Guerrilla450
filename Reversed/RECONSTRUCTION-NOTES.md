@@ -430,3 +430,23 @@ copy those methods into the new project. Where behavior was retained (the
 activity intent routing), the recovered Java was cross-checked against the
 corresponding Smali shape; generated UI internals were not treated as
 authoritative.
+
+## Core riding-flow pass
+
+- User disconnect and bike replacement now stop the prior dash protocol
+  session immediately. Wi-Fi loss/unavailability releases the wake lock, and
+  terminal sign-in/picture failures close their session instead of leaving
+  stale sockets active.
+- Active ride restoration replays the persisted track to retain distance while
+  GPS is paused. Dash/Ride screens distinguish missing permission, missing or
+  stale fixes, and unavailable speed; the dash offers the existing location
+  permission request action.
+- Dashboard media uses last-played metadata only when current metadata is
+  absent. Media-session controls are sent only when the selected session
+  advertises that action; unsupported controls are shown on the dash instead
+  of appearing successful.
+- Validation: `cd Reversed && ./gradlew --no-daemon test assembleDebug`
+  succeeded; 58 debug and 58 release unit tests passed. APK identity is
+  `com.siva.reautoshare` 1.30.1 (44), min SDK 29, target SDK 36, launcher
+  `MainActivity`. No Android device/emulator or compatible bike/dash was
+  connected, so hardware behavior remains unverified.

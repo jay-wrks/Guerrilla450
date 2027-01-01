@@ -50,6 +50,7 @@ data class LiveRideSnapshot(
     val trail: List<LiveTrailPoint> = emptyList(),
     val startMillis: Long = 0L,
     val recordingSession: Boolean = false,
+    val speedAvailable: Boolean = false,
 )
 
 /**
@@ -63,6 +64,8 @@ class RideRecorder private constructor(context: Context) {
     private val preferences = appContext.getSharedPreferences("ride_state", Context.MODE_PRIVATE)
     private val lock = Any()
     private var session: Session? = null
+    private var pausedSnapshotId = Long.MIN_VALUE
+    private var pausedSnapshot: LiveRideSnapshot? = null
 
     private class Session(
         val id: Long,
@@ -87,7 +90,11 @@ class RideRecorder private constructor(context: Context) {
     fun snapshot(): LiveRideSnapshot = synchronized(lock) {
         val current = session
         if (current == null) {
-            return LiveRideSnapshot(isActive(), false, 0.0f, 0.0, 0L)
+            return if (isActive()) {
+                pausedSnapshotLocked()
+            } else {
+                LiveRideSnapshot(false, false, 0.0f, 0.0, 0L, speedAvailable = false)
+            }
         }
         current.engine.snapshot()
     }
@@ -147,6 +154,8 @@ class RideRecorder private constructor(context: Context) {
             .putBoolean(KEY_ACTIVE, false)
             .putBoolean(KEY_STARTED_BY_DASH, false)
             .apply()
+        pausedSnapshotId = Long.MIN_VALUE
+        pausedSnapshot = null
         if (!closed) return RideStopResult.FAILED
         return try {
             if (history.finish(current.id, stats)) {
@@ -164,7 +173,47 @@ class RideRecorder private constructor(context: Context) {
         val id = activeSince()
         if (id <= 0L) return false
         return try {
-            val engine = RecordingEngine(id)
+            val engine = restoreEngine(id)
+            val resumed = openSession(id, engine, append = true)
+            if (resumed == null) {
+                cachePausedSnapshot(id, engine.snapshot())
+                return false
+            }
+            session = resumed
+            pausedSnapshotId = Long.MIN_VALUE
+            pausedSnapshot = null
+            true
+        } catch (exception: IOException) {
+            Log.w("RideRecorder", "The active ride couldn't be restored", exception)
+            false
+        } catch (exception: RuntimeException) {
+            Log.w("RideRecorder", "The active ride couldn't be restored", exception)
+            false
+        }
+    }
+
+    private fun pausedSnapshotLocked(): LiveRideSnapshot {
+        val id = activeSince()
+        if (pausedSnapshotId == id) {
+            pausedSnapshot?.let { return it }
+        }
+        return try {
+            val restored = restoreEngine(id).snapshot()
+            cachePausedSnapshot(id, restored)
+            pausedSnapshot!!
+        } catch (exception: IOException) {
+            Log.w("RideRecorder", "The active ride track couldn't be read", exception)
+            cachePausedSnapshot(id, emptyRideSnapshot(id))
+            pausedSnapshot!!
+        } catch (exception: RuntimeException) {
+            Log.w("RideRecorder", "The active ride track couldn't be restored", exception)
+            cachePausedSnapshot(id, emptyRideSnapshot(id))
+            pausedSnapshot!!
+        }
+    }
+
+    private fun restoreEngine(id: Long): RecordingEngine =
+        RecordingEngine(id).also { engine ->
             history.trackPoints(id).forEach { point ->
                 engine.add(
                     RecordedFix(
@@ -177,16 +226,30 @@ class RideRecorder private constructor(context: Context) {
                     ),
                 )
             }
-            session = openSession(id, engine, append = true) ?: return false
-            true
-        } catch (exception: IOException) {
-            Log.w("RideRecorder", "The active ride couldn't be restored", exception)
-            false
-        } catch (exception: RuntimeException) {
-            Log.w("RideRecorder", "The active ride couldn't be restored", exception)
-            false
         }
+
+    private fun cachePausedSnapshot(id: Long, snapshot: LiveRideSnapshot) {
+        pausedSnapshotId = id
+        pausedSnapshot = snapshot.copy(
+            active = true,
+            gps = false,
+            speedMetersPerSecond = 0.0f,
+            recordingSession = false,
+            speedAvailable = false,
+        )
     }
+
+    private fun emptyRideSnapshot(id: Long) =
+        LiveRideSnapshot(
+            active = true,
+            gps = false,
+            speedMetersPerSecond = 0.0f,
+            distanceMeters = 0.0,
+            lastFixMillis = 0L,
+            startMillis = id,
+            recordingSession = false,
+            speedAvailable = false,
+        )
 
     private fun openSession(id: Long, engine: RecordingEngine, append: Boolean): Session? {
         var thread: HandlerThread? = null
@@ -333,7 +396,9 @@ class RideRecorder private constructor(context: Context) {
                     latitude = location.latitude,
                     longitude = location.longitude,
                     accuracyMeters = if (location.hasAccuracy()) location.accuracy else 100.0f,
-                    speed = location.speed.takeIf { location.hasSpeed() },
+                    speed = location.speed.takeIf {
+                        location.hasSpeed() && it.isFinite() && it >= 0.0f
+                    },
                     altitude = location.altitude.takeIf { location.hasAltitude() },
                 )
             }
@@ -347,6 +412,7 @@ class RideRecorder private constructor(context: Context) {
         private var last: RecordedFix? = null
         private var lastSpeed = 0.0f
         private var speed = 0.0f
+        private var speedAvailable = false
         private var stats = RecordedRideStats(startMillis, startMillis, 0.0, 0L, 0.0f)
 
         @Synchronized
@@ -357,6 +423,7 @@ class RideRecorder private constructor(context: Context) {
                 last = fix
                 lastSpeed = fix.speed ?: 0.0f
                 speed = movingSpeed(lastSpeed)
+                speedAvailable = fix.speed != null
                 stats = stats.copy(endMillis = fix.timeMillis)
                 keep(fix)
                 return true
@@ -366,12 +433,16 @@ class RideRecorder private constructor(context: Context) {
             val distance = metresBetween(previous, fix)
             val impliedSpeed = distance / (elapsed / 1000.0)
             if (impliedSpeed > 70.0) {
+                if (elsewhere.isNotEmpty() && !canFollow(elsewhere.last(), fix)) {
+                    elsewhere.clear()
+                }
                 elsewhere.add(fix)
                 if (elsewhere.size < 4) return false
                 elsewhere.clear()
                 last = fix
                 lastSpeed = fix.speed ?: 0.0f
                 speed = movingSpeed(lastSpeed)
+                speedAvailable = fix.speed != null
                 stats = stats.copy(endMillis = fix.timeMillis)
                 if (stats.distanceMeters == 0.0) {
                     trail.clear()
@@ -390,6 +461,7 @@ class RideRecorder private constructor(context: Context) {
             }
             val movementSpeed = movingSpeed(currentSpeed)
             speed = movementSpeed
+            speedAvailable = true
             stats = stats.copy(
                 endMillis = fix.timeMillis,
                 distanceMeters = stats.distanceMeters + if (moving) distance else 0.0,
@@ -423,6 +495,7 @@ class RideRecorder private constructor(context: Context) {
             trail = trail.toList(),
             startMillis = stats.startMillis,
             recordingSession = true,
+            speedAvailable = speedAvailable,
         )
 
         private fun keep(fix: RecordedFix) {
@@ -442,6 +515,12 @@ class RideRecorder private constructor(context: Context) {
                     sin(halfLat) * sin(halfLat)
                 ).coerceIn(0.0, 1.0)
             return asin(sqrt(value)) * 12_742_000.0
+        }
+
+        private fun canFollow(a: RecordedFix, b: RecordedFix): Boolean {
+            val elapsedMillis = b.timeMillis - a.timeMillis
+            if (elapsedMillis <= 0L) return false
+            return metresBetween(a, b) / (elapsedMillis / 1000.0) <= 70.0
         }
     }
 

@@ -17,6 +17,7 @@ import com.siva.reautoshare.ride.LiveRideSnapshot
 import com.siva.reautoshare.ride.DashTrailGeometry
 import com.siva.reautoshare.ride.NormalizedTrailPoint
 import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
@@ -68,11 +69,12 @@ class LiveDashPictureSource {
         canvas.drawColor(Color.rgb(5, 6, 13))
         when (current.display.view) {
             DashDisplayView.HOME -> drawHome(canvas, current.display)
-            DashDisplayView.SPEED -> drawSpeed(canvas, current.liveRide, current.units)
+            DashDisplayView.SPEED ->
+                drawSpeed(canvas, current.liveRide, current.units, current.display)
             DashDisplayView.MAP -> drawMap(canvas)
             DashDisplayView.WEATHER -> drawWeather(canvas, current.weather)
             DashDisplayView.MUSIC -> drawMusic(canvas, current.music, current.display)
-            DashDisplayView.YOUTUBE -> drawYoutube(canvas, current.music)
+            DashDisplayView.YOUTUBE -> drawYoutube(canvas, current.music, current.display)
             DashDisplayView.CALLS -> drawCalls(canvas, current.display)
             DashDisplayView.TRAIL -> drawTrail(canvas, current.liveRide, current.units)
             DashDisplayView.DEVICES -> drawDevices(canvas, current.display)
@@ -133,7 +135,12 @@ class LiveDashPictureSource {
         drawText(canvas, "Press to open", 236f, 15f, -4932390)
     }
 
-    private fun drawSpeed(canvas: Canvas, ride: LiveRideSnapshot, units: String) {
+    private fun drawSpeed(
+        canvas: Canvas,
+        ride: LiveRideSnapshot,
+        units: String,
+        display: DashInputSnapshot,
+    ) {
         val miles = units == "mi"
         val metresPerUnit = if (miles) 1609.344 else 1000.0
         val gaugeTop = if (miles) 100f else 160f
@@ -171,10 +178,33 @@ class LiveDashPictureSource {
             )
         }
 
-        drawText(canvas, LocalTime.now().toString().take(5), 74f, 25f, -4932390)
+        val timePattern = if (display.hours24) "HH:mm" else "h:mm a"
+        val clock = LocalTime.now().format(
+            DateTimeFormatter.ofPattern(timePattern, Locale.getDefault()),
+        )
+        drawText(canvas, clock, 74f, 25f, -4932390)
         if (!ride.gps) {
             drawText(canvas, "Finding", 148f, 34f, -657409, outlined = true)
             drawText(canvas, "GPS", 186f, 34f, -657409, outlined = true)
+            return
+        }
+        if (!ride.speedAvailable) {
+            drawText(canvas, "Speed unavailable", 174f, 27f, -657409, outlined = true)
+            if (ride.active) {
+                val distance = ride.distanceMeters / metresPerUnit
+                val distanceText = if (distance < 99.95) {
+                    String.format(Locale.getDefault(), "%.1f", distance)
+                } else {
+                    String.format(Locale.getDefault(), "%,d", distance.roundToInt())
+                }
+                drawText(
+                    canvas,
+                    "$distanceText ${if (miles) "mi" else "km"}",
+                    262f,
+                    25f,
+                    -13834753,
+                )
+            }
             return
         }
         drawText(canvas, shownSpeed.roundToInt().toString(), 188f, 122f, -657409, outlined = true)
@@ -208,7 +238,12 @@ class LiveDashPictureSource {
         drawText(canvas, "Weather: Open-Meteo.com", 254f, 12f, -7432261)
     }
 
-    private fun drawYoutube(canvas: Canvas, music: MusicSnapshot) {
+    private fun drawYoutube(
+        canvas: Canvas,
+        music: MusicSnapshot,
+        display: DashInputSnapshot,
+    ) {
+        val controlMessage = display.activeControlMessage(SystemClock.elapsedRealtime())
         if (!music.listenerAllowed) {
             drawText(canvas, "YouTube", 160f, 32f, -657409, outlined = true)
             drawText(canvas, "Allow it in REAutoShare", 190f, 19f, -4932390)
@@ -219,7 +254,13 @@ class LiveDashPictureSource {
         if (title.isNullOrBlank()) {
             drawText(canvas, "YouTube", 160f, 32f, -657409, outlined = true)
             drawText(canvas, "Play a video on your phone", 190f, 19f, -4932390)
-            drawText(canvas, "Its sound plays, and its name shows here", 214f, 15f, -4932390)
+            drawText(
+                canvas,
+                controlMessage ?: "Its sound plays, and its name shows here",
+                214f,
+                15f,
+                if (controlMessage == null) -4932390 else -53179,
+            )
             return
         }
 
@@ -272,8 +313,16 @@ class LiveDashPictureSource {
         drawArrow(canvas, 113f, 102f, -1, -4932390)
         drawArrow(canvas, 413f, 102f, 1, -4932390)
         drawText(canvas, title, progressY + 30f, 22f, -657409, outlined = true, maxWidth = 310f)
-        if (!music.youtubeArtist.isNullOrBlank()) {
-            drawText(canvas, music.youtubeArtist, progressY + 53f, 16f, -4932390, maxWidth = 300f)
+        val subtitle = controlMessage ?: music.youtubeArtist
+        if (!subtitle.isNullOrBlank()) {
+            drawText(
+                canvas,
+                subtitle,
+                progressY + 53f,
+                16f,
+                if (controlMessage == null) -4932390 else -53179,
+                maxWidth = 300f,
+            )
         }
     }
 
@@ -796,6 +845,7 @@ class LiveDashPictureSource {
             return
         }
 
+        val controlMessage = display.activeControlMessage(SystemClock.elapsedRealtime())
         val paint = paint()
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 6f
@@ -845,15 +895,26 @@ class LiveDashPictureSource {
         }
         drawMusicControls(canvas, display)
 
-        val title = music.title ?: "Nothing playing"
-        drawText(canvas, title, 224f, 24f, -657409, outlined = true, maxWidth = 230f)
-        val subtitle = when {
-            music.title == null -> "Play it on your phone"
-            !music.artist.isNullOrEmpty() -> music.artist
-            else -> music.app.orEmpty()
+        if (music.showingLastPlayed) {
+            drawText(canvas, "Last played", 202f, 14f, -41816)
         }
+        val title = music.displayTitle ?: "Nothing playing"
+        drawText(canvas, title, 224f, 24f, -657409, outlined = true, maxWidth = 230f)
+        val subtitle = controlMessage
+            ?: if (music.showingLastPlayed || music.title != null) {
+                music.displayArtist
+            } else {
+                "Play it on your phone"
+            }
         if (subtitle.isNotEmpty()) {
-            drawText(canvas, subtitle, 250f, 18f, -4932390, maxWidth = 190f)
+            drawText(
+                canvas,
+                subtitle,
+                250f,
+                18f,
+                if (controlMessage == null) -4932390 else -53179,
+                maxWidth = 190f,
+            )
         }
     }
 

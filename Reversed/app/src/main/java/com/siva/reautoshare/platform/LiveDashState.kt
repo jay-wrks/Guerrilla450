@@ -28,7 +28,23 @@ data class MusicSnapshot(
     val youtubeDurationMillis: Long = 0L,
     val youtubePositionUpdatedAtMillis: Long = 0L,
     val youtubePlaybackSpeed: Float = 1.0f,
-)
+    val lastTitle: String? = null,
+    val lastArtist: String? = null,
+    val lastApp: String? = null,
+) {
+    val showingLastPlayed: Boolean
+        get() = title.isNullOrBlank() && !lastTitle.isNullOrBlank()
+
+    val displayTitle: String?
+        get() = title?.takeIf(String::isNotBlank) ?: lastTitle
+
+    val displayArtist: String
+        get() = if (!title.isNullOrBlank()) {
+            artist?.takeIf(String::isNotEmpty) ?: app.orEmpty()
+        } else {
+            lastArtist?.takeIf(String::isNotEmpty) ?: lastApp.orEmpty()
+        }
+}
 
 class LiveDashState(context: Context) {
     private val appContext = context.applicationContext
@@ -73,6 +89,9 @@ class LiveDashState(context: Context) {
         youtubeDurationMillis = preferences.getLong(KEY_YOUTUBE_DURATION, 0L),
         youtubePositionUpdatedAtMillis = preferences.getLong(KEY_YOUTUBE_POSITION_UPDATED, 0L),
         youtubePlaybackSpeed = preferences.getFloat(KEY_YOUTUBE_PLAYBACK_SPEED, 1.0f),
+        lastTitle = preferences.getString(KEY_LAST_TITLE, null),
+        lastArtist = preferences.getString(KEY_LAST_ARTIST, null),
+        lastApp = preferences.getString(KEY_LAST_APP, null),
     )
 
     companion object {
@@ -81,6 +100,9 @@ class LiveDashState(context: Context) {
         const val KEY_APP = "app"
         const val KEY_TITLE = "title"
         const val KEY_ARTIST = "artist"
+        const val KEY_LAST_TITLE = "last_title"
+        const val KEY_LAST_ARTIST = "last_artist"
+        const val KEY_LAST_APP = "last_app"
         private const val KEY_POSITION = "position"
         private const val KEY_DURATION = "duration"
         private const val KEY_POSITION_UPDATED = "since"
