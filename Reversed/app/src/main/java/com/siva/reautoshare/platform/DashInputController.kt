@@ -16,14 +16,6 @@ enum class DashDisplayView {
     DEVICES,
 }
 
-enum class DashMusicControl {
-    PREVIOUS,
-    QUIETER,
-    PLAY_PAUSE,
-    LOUDER,
-    NEXT,
-}
-
 enum class DashDeviceControl {
     QUIETER,
     TEST,
@@ -33,8 +25,7 @@ enum class DashDeviceControl {
 data class DashInputSnapshot(
     val view: DashDisplayView = DashDisplayView.HOME,
     val focus: Int = 1,
-    val musicControl: DashMusicControl = DashMusicControl.PLAY_PAUSE,
-    val chosenAtMillis: Long = 0L,
+    val playPausePressedAtMillis: Long? = null,
     val musicBesideAtMillis: Long = 0L,
     val mapZoom: Int = DEFAULT_MAP_ZOOM,
     val speedPage: Int = 0,
@@ -71,11 +62,17 @@ data class DashInputSnapshot(
                 nowMillis - controlMessageAtMillis in 0L until CONTROL_MESSAGE_MILLIS
         }
 
+    fun showPauseIndicator(nowMillis: Long, playing: Boolean) =
+        playing && playPausePressedAtMillis?.let {
+            nowMillis - it in 0L..PLAY_PAUSE_FEEDBACK_MILLIS
+        } == true
+
     private companion object {
         const val DEFAULT_MAP_ZOOM = 14
         const val DEVICE_CONTROLS_MILLIS = 6_000L
         const val MUSIC_BESIDE_MILLIS = 6_000L
         const val CONTROL_MESSAGE_MILLIS = 6_000L
+        const val PLAY_PAUSE_FEEDBACK_MILLIS = 3_000L
     }
 }
 
@@ -275,24 +272,19 @@ class DashInputController internal constructor(
 
     private fun moveMusic(before: DashInputSnapshot, button: Button) {
         when (button) {
-            Button.LEFT -> current = before.copy(
-                musicControl = DashMusicControl.entries[
-                    (before.musicControl.ordinal - 1).coerceAtLeast(0)
-                ],
+            Button.LEFT -> sendMusicKey(
+                before.copy(playPausePressedAtMillis = null),
+                MUSIC_PREVIOUS,
             )
-            Button.RIGHT -> current = before.copy(
-                musicControl = DashMusicControl.entries[
-                    (before.musicControl.ordinal + 1)
-                        .coerceAtMost(DashMusicControl.entries.lastIndex)
-                ],
+            Button.RIGHT -> sendMusicKey(
+                before.copy(playPausePressedAtMillis = null),
+                MUSIC_NEXT,
             )
-            Button.PRESS -> when (before.musicControl) {
-                DashMusicControl.PREVIOUS -> sendMusicKey(before, MUSIC_PREVIOUS)
-                DashMusicControl.QUIETER -> sendVolume(before, -1)
-                DashMusicControl.PLAY_PAUSE -> sendMusicKey(before, MUSIC_PLAY_PAUSE)
-                DashMusicControl.LOUDER -> sendVolume(before, 1)
-                DashMusicControl.NEXT -> sendMusicKey(before, MUSIC_NEXT)
-            }
+            Button.PRESS -> sendMusicKey(
+                before,
+                MUSIC_PLAY_PAUSE,
+                showPlayPauseFeedback = true,
+            )
             else -> Unit
         }
     }
@@ -306,7 +298,6 @@ class DashInputController internal constructor(
         }
         if (sendVideoKey(key)) {
             current = before.copy(
-                chosenAtMillis = clock(),
                 controlMessage = null,
                 controlMessageAtMillis = 0L,
             )
@@ -424,35 +415,26 @@ class DashInputController internal constructor(
         }
     }
 
-    private fun sendMusicKey(before: DashInputSnapshot, key: Int) {
+    private fun sendMusicKey(
+        before: DashInputSnapshot,
+        key: Int,
+        showPlayPauseFeedback: Boolean = false,
+    ) {
         if (musicKeyAction(key)) {
             current = before.copy(
-                chosenAtMillis = clock(),
+                playPausePressedAtMillis = if (showPlayPauseFeedback) clock() else
+                    before.playPausePressedAtMillis,
                 controlMessage = null,
                 controlMessageAtMillis = 0L,
             )
         } else {
             current = before.copy(
+                playPausePressedAtMillis = null,
                 controlMessage = when (key) {
                     MUSIC_PREVIOUS -> "This player doesn't support previous"
                     MUSIC_NEXT -> "This player doesn't support next"
                     else -> "This player doesn't support play/pause"
                 },
-                controlMessageAtMillis = clock(),
-            )
-        }
-    }
-
-    private fun sendVolume(before: DashInputSnapshot, steps: Int) {
-        if (adjustVolume(steps)) {
-            current = before.copy(
-                chosenAtMillis = clock(),
-                controlMessage = null,
-                controlMessageAtMillis = 0L,
-            )
-        } else {
-            current = before.copy(
-                controlMessage = "Phone volume is unavailable",
                 controlMessageAtMillis = clock(),
             )
         }

@@ -1,6 +1,8 @@
 package com.siva.reautoshare.platform
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DashInputControllerTest {
@@ -140,6 +142,42 @@ class DashInputControllerTest {
     }
 
     @Test
+    fun musicLeftAndRightSkipTracksAndPressTogglesPlayback() {
+        val keys = mutableListOf<Int>()
+        val volumeChanges = mutableListOf<Int>()
+        val controller = controller(
+            sendMusicKey = { keys += it; true },
+            adjustVolume = { volumeChanges += it; true },
+        )
+        openView(controller, ringIndex = 1)
+
+        controller.hear(20)
+        controller.hear(19)
+        controller.hear(5)
+
+        assertEquals(listOf(2, 1, 0), keys)
+        assertEquals(emptyList<Int>(), volumeChanges)
+        assertEquals(DashDisplayView.MUSIC, controller.snapshot().view)
+    }
+
+    @Test
+    fun musicPlayPauseIndicatorAppearsOnPressAndExpires() {
+        var now = 1_000L
+        val controller = controller(clock = { now })
+        openView(controller, ringIndex = 1)
+
+        assertFalse(controller.snapshot().showPauseIndicator(now, playing = true))
+        assertFalse(controller.snapshot().showPauseIndicator(now, playing = false))
+
+        controller.hear(5)
+        assertTrue(controller.snapshot().showPauseIndicator(now, playing = true))
+        assertFalse(controller.snapshot().showPauseIndicator(now, playing = false))
+
+        now += 3_001L
+        assertFalse(controller.snapshot().showPauseIndicator(now, playing = true))
+    }
+
+    @Test
     fun unavailableYoutubeSessionIsReportedOnTheYoutubeView() {
         val controller = controller(sendVideoKey = { false })
         openView(controller, ringIndex = 2)
@@ -167,10 +205,11 @@ class DashInputControllerTest {
     private fun controller(
         clock: () -> Long = { 1_000L },
         sendMusicKey: (Int) -> Boolean = { true },
+        adjustVolume: (Int) -> Boolean = { true },
         sendVideoKey: (Int) -> Boolean = { true },
     ) = DashInputController(
         musicKeyAction = sendMusicKey,
-        adjustVolume = { true },
+        adjustVolume = adjustVolume,
         sendVideoKey = sendVideoKey,
         callActions = RecordingCallActions(),
         playTestSound = { true },

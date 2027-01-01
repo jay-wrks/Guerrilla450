@@ -2207,7 +2207,11 @@ class LiveDashPictureSource(context: Context) {
             paint.color = -1207630323
             canvas.drawCircle(263f, 120f, 58f, paint)
         }
-        drawMusicControls(canvas, display)
+        drawMusicControls(
+            canvas,
+            music.playing,
+            display.showPauseIndicator(SystemClock.elapsedRealtime(), music.playing),
+        )
 
         if (music.showingLastPlayed) {
             drawText(canvas, "Last played", 202f, 14f, -41816)
@@ -2232,35 +2236,18 @@ class LiveDashPictureSource(context: Context) {
         }
     }
 
-    private fun drawMusicControls(canvas: Canvas, display: DashInputSnapshot) {
+    private fun drawMusicControls(
+        canvas: Canvas,
+        playing: Boolean,
+        showPause: Boolean,
+    ) {
         val paint = paint()
-        val chosenAgo = if (display.chosenAtMillis == 0L) {
-            Long.MAX_VALUE
-        } else {
-            SystemClock.elapsedRealtime() - display.chosenAtMillis
-        }
-        if (display.musicControl == DashMusicControl.PLAY_PAUSE) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2.5f
-            paint.color = if (chosenAgo < 6_000L) -41816 else 1728011432
-            canvas.drawCircle(263f, 120f, 78f, paint)
-        }
-        val controls = listOf(
-            DashMusicControl.PREVIOUS to 91f,
-            DashMusicControl.QUIETER to 153f,
-            DashMusicControl.LOUDER to 373f,
-            DashMusicControl.NEXT to 435f,
-        )
-        controls.forEach { (control, x) ->
-            if (display.musicControl == control) {
-                paint.style = Paint.Style.FILL
-                paint.color = 1426063360 or 16735400
-                canvas.drawCircle(x, 120f, 25f, paint)
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 2f
-                paint.color = -41816
-                canvas.drawCircle(x, 120f, 25f, paint)
-            }
+        if (!playing) {
+            drawPlayMark(canvas, 263f, 120f, 20f, Color.WHITE)
+        } else if (showPause) {
+            paint.color = Color.WHITE
+            canvas.drawRoundRect(RectF(255f, 111f, 261f, 129f), 1.5f, 1.5f, paint)
+            canvas.drawRoundRect(RectF(265f, 111f, 271f, 129f), 1.5f, 1.5f, paint)
         }
     }
 
