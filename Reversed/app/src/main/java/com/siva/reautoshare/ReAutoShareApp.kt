@@ -70,6 +70,7 @@ import com.siva.reautoshare.platform.DashProtocolClient
 import com.siva.reautoshare.platform.DashProtocolPhase
 import com.siva.reautoshare.platform.DashProtocolSnapshot
 import com.siva.reautoshare.platform.DashPictureEncoder
+import com.siva.reautoshare.platform.DashRideSnapshotPolicy
 import com.siva.reautoshare.platform.LiveDashGpsSource
 import com.siva.reautoshare.platform.LiveDashCallSource
 import com.siva.reautoshare.platform.LiveDashPictureSource
@@ -505,21 +506,10 @@ private fun MainNavigation(
         while (isActive) {
             val recordedRide = rideRecorder.snapshot()
             val dashGps = liveDashGps.snapshot()
-            val recordedFixIsFresh = recordedRide.gps &&
-                (System.currentTimeMillis() - recordedRide.lastFixMillis) in 0L..6_000L
-            val gpsReady = dashGps.ready || recordedFixIsFresh
-            liveRide = recordedRide.copy(
-                gps = gpsReady,
-                speedMetersPerSecond = when {
-                    dashGps.ready -> dashGps.speedMetersPerSecond
-                    recordedFixIsFresh -> recordedRide.speedMetersPerSecond
-                    else -> 0.0f
-                },
-                lastFixMillis = when {
-                    dashGps.ready -> dashGps.fixMillis
-                    recordedFixIsFresh -> recordedRide.lastFixMillis
-                    else -> 0L
-                },
+            liveRide = DashRideSnapshotPolicy.merge(
+                recordedRide,
+                dashGps,
+                System.currentTimeMillis(),
             )
             dashConnection = liveDashState.connection()
             bikeConnection = bikeConnectionController.snapshot()

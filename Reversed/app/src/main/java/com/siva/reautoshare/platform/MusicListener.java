@@ -6,9 +6,11 @@ import android.content.SharedPreferences;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
+import android.media.session.MediaSession;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
@@ -23,6 +25,7 @@ import java.util.List;
  * path. It stores only observable metadata for the active dashboard.
  */
 public final class MusicListener extends NotificationListenerService {
+    private static final String KEY_LAST_PACKAGE = "last_package";
     private static volatile MediaController activeController;
     private static volatile MediaController youtubeController;
     private MediaSessionManager manager;
@@ -114,6 +117,8 @@ public final class MusicListener extends NotificationListenerService {
             }
         }
 
+        SharedPreferences preferences = getSharedPreferences("music_state", MODE_PRIVATE);
+        MediaController previous = activeController;
         MediaController chosen = null;
         for (MediaController controller : observed) {
             PlaybackState state = controller.getPlaybackState();
@@ -123,10 +128,38 @@ public final class MusicListener extends NotificationListenerService {
             }
         }
         if (chosen == null) {
+            MediaSession.Token previousToken =
+                    previous == null ? null : previous.getSessionToken();
+            if (previousToken != null) {
+                for (MediaController controller : observed) {
+                    if (previousToken.equals(controller.getSessionToken()) &&
+                            hasSong(controller)) {
+                        chosen = controller;
+                        break;
+                    }
+                }
+            }
+        }
+        String lastPackage = preferences.getString(KEY_LAST_PACKAGE, null);
+        if (chosen == null && lastPackage != null) {
             for (MediaController controller : observed) {
-                if (hasSong(controller)) {
+                if (lastPackage.equals(controller.getPackageName()) && hasSong(controller)) {
                     chosen = controller;
                     break;
+                }
+            }
+        }
+        if (chosen == null && lastPackage == null) {
+            long newestPositionUpdate = Long.MIN_VALUE;
+            for (MediaController controller : observed) {
+                if (!hasSong(controller)) continue;
+                PlaybackState playback = controller.getPlaybackState();
+                long positionUpdate = playback == null
+                        ? 0L
+                        : playback.getLastPositionUpdateTime();
+                if (chosen == null || positionUpdate > newestPositionUpdate) {
+                    chosen = controller;
+                    newestPositionUpdate = positionUpdate;
                 }
             }
         }
@@ -148,20 +181,32 @@ public final class MusicListener extends NotificationListenerService {
         MediaMetadata metadata = chosen.getMetadata();
         PlaybackState playback = chosen.getPlaybackState();
         activeController = chosen;
-        String title = metadata == null
-                ? null
-                : metadata.getString(MediaMetadata.METADATA_KEY_TITLE);
-        String artist = metadata == null
-                ? null
-                : metadata.getString(MediaMetadata.METADATA_KEY_ARTIST);
+        String title = metadataText(metadata, MediaMetadata.METADATA_KEY_TITLE);
+        if (title == null) {
+            title = metadataText(metadata, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+        }
+        String artist = metadataText(metadata, MediaMetadata.METADATA_KEY_ARTIST);
+        if (artist == null) {
+            artist = metadataText(metadata, MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+        }
+        if (artist == null) {
+            artist = metadataText(metadata, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE);
+        }
         boolean playing = playback != null &&
                 playback.getState() == PlaybackState.STATE_PLAYING;
         long position = playback == null ? 0L : Math.max(0L, playback.getPosition());
-        long since = playback == null ? 0L : playback.getLastPositionUpdateTime();
+        long since = playback == null ? SystemClock.elapsedRealtime()
+                : playback.getLastPositionUpdateTime();
+        if (since <= 0L) since = SystemClock.elapsedRealtime();
         long duration = metadata == null
                 ? 0L
                 : Math.max(0L, metadata.getLong(MediaMetadata.METADATA_KEY_DURATION));
         String app = applicationLabel(chosen.getPackageName());
+        if (title == null) title = app;
+        if (artist == null) artist = "";
+        if (playing && !title.equals(app)) {
+            preferences.edit().putString(KEY_LAST_PACKAGE, chosen.getPackageName()).apply();
+        }
         getSharedPreferences("music_state", MODE_PRIVATE).edit()
                 .putBoolean(LiveDashState.KEY_ALLOWED, true)
                 .putBoolean(LiveDashState.KEY_PLAYING, playing)
@@ -171,7 +216,7 @@ public final class MusicListener extends NotificationListenerService {
                 .putLong("position", position)
                 .putLong("duration", duration)
                 .putLong("since", since)
-                .putFloat("speed", playback == null ? 1.0f : playback.getPlaybackSpeed())
+                .putFloat("speed", playbackSpeed(playback))
                 .apply();
     }
 
@@ -269,13 +314,29 @@ public final class MusicListener extends NotificationListenerService {
         }
         MediaMetadata metadata = controller.getMetadata();
         PlaybackState playback = controller.getPlaybackState();
+        String title = metadataText(metadata, MediaMetadata.METADATA_KEY_TITLE);
+        if (title == null) {
+            title = metadataText(metadata, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+        }
+        String artist = metadataText(metadata, MediaMetadata.METADATA_KEY_ARTIST);
+        if (artist == null) {
+            artist = metadataText(metadata, MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+        }
+        if (artist == null) {
+            artist = metadataText(metadata, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE);
+        }
+        if (artist == null) artist = "";
+        long positionUpdatedAt = playback == null
+                ? SystemClock.elapsedRealtime()
+                : playback.getLastPositionUpdateTime();
+        if (positionUpdatedAt <= 0L) positionUpdatedAt = SystemClock.elapsedRealtime();
         editor.putString(
                         LiveDashState.KEY_YOUTUBE_TITLE,
-                        metadata.getString(MediaMetadata.METADATA_KEY_TITLE)
+                        title
                 )
                 .putString(
                         LiveDashState.KEY_YOUTUBE_ARTIST,
-                        metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                        artist
                 )
                 .putBoolean(
                         LiveDashState.KEY_YOUTUBE_PLAYING,
@@ -291,11 +352,11 @@ public final class MusicListener extends NotificationListenerService {
                 )
                 .putLong(
                         LiveDashState.KEY_YOUTUBE_POSITION_UPDATED,
-                        playback == null ? 0L : playback.getLastPositionUpdateTime()
+                        positionUpdatedAt
                 )
                 .putFloat(
                         LiveDashState.KEY_YOUTUBE_PLAYBACK_SPEED,
-                        playback == null ? 1.0f : playback.getPlaybackSpeed()
+                        playbackSpeed(playback)
                 )
                 .apply();
     }
@@ -312,8 +373,26 @@ public final class MusicListener extends NotificationListenerService {
 
     private boolean hasSong(MediaController controller) {
         MediaMetadata metadata = controller.getMetadata();
-        return metadata != null &&
-                metadata.getString(MediaMetadata.METADATA_KEY_TITLE) != null;
+        if (metadata == null) return false;
+        String title = metadataText(metadata, MediaMetadata.METADATA_KEY_TITLE);
+        if (title == null) {
+            title = metadataText(metadata, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+        }
+        return title != null && !title.equals(applicationLabel(controller.getPackageName()));
+    }
+
+    private static String metadataText(MediaMetadata metadata, String key) {
+        if (metadata == null) return null;
+        CharSequence value = metadata.getText(key);
+        if (value == null) return null;
+        String text = value.toString().trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static float playbackSpeed(PlaybackState playback) {
+        if (playback == null) return 1.0f;
+        float speed = playback.getPlaybackSpeed();
+        return speed > 0.0f ? speed : 1.0f;
     }
 
     private String applicationLabel(String packageName) {

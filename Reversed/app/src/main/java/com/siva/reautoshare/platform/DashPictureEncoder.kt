@@ -11,6 +11,9 @@ import android.os.HandlerThread
 import java.io.IOException
 import java.nio.ByteBuffer
 
+internal fun isFullDashPicture(codecFlags: Int): Boolean =
+    codecFlags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+
 /**
  * MediaCodec AVC producer matching the original PictureEncoder contract.
  * The caller supplies the active dash-state Canvas source.
@@ -23,6 +26,7 @@ class DashPictureEncoder(
     private val worker = HandlerThread("dash-encoder").also { it.start() }
     private val drawn = ArrayDeque<Drawn>()
     private val lock = Any()
+    @Volatile
     private var closed = false
     private val startedNanos = System.nanoTime()
     @Volatile
@@ -47,15 +51,23 @@ class DashPictureEncoder(
         }
         val started = System.nanoTime()
         val canvas = surface.lockHardwareCanvas()
+        var posted = false
         try {
             source(canvas)
             surface.unlockCanvasAndPost(canvas)
+            posted = true
             synchronized(lock) {
                 drawn.addLast(Drawn(started, System.nanoTime() / 1000L))
                 while (drawn.size > 120) drawn.removeFirst()
             }
         } catch (throwable: Throwable) {
-            surface.unlockCanvasAndPost(canvas)
+            if (!posted) {
+                try {
+                    surface.unlockCanvasAndPost(canvas)
+                } catch (unlockFailure: Throwable) {
+                    if (unlockFailure !== throwable) throwable.addSuppressed(unlockFailure)
+                }
+            }
             throw throwable
         }
     }
@@ -101,8 +113,7 @@ class DashPictureEncoder(
                         EncodedFrame(
                             data = bytes,
                             codecConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0,
-                            full = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 ||
-                                info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0,
+                            full = isFullDashPicture(info.flags),
                             timeMillis = info.presentationTimeUs / 1000L,
                             drawnAtMillis = drawn(info.presentationTimeUs)?.let { it / 1_000_000L },
                         ),
@@ -110,6 +121,7 @@ class DashPictureEncoder(
                 } catch (_: IllegalStateException) {
                     // Codec shutdown races with a callback during lifecycle cleanup.
                 }
+
             }
         }
         val handler = Handler(worker.looper)
