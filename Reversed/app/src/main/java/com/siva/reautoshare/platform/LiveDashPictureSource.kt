@@ -74,14 +74,9 @@ class LiveDashPictureSource(context: Context) {
     private val songColours = intArrayOf(-41816, -7647745, -12747777, -41816)
     private val songPositions = floatArrayOf(0f, 0.45f, 0.8f, 1f)
     private val menuRing = listOf(
-        DashDisplayView.SPEED,
         DashDisplayView.MAP,
-        DashDisplayView.WEATHER,
         DashDisplayView.MUSIC,
         DashDisplayView.YOUTUBE,
-        DashDisplayView.CALLS,
-        DashDisplayView.TRAIL,
-        DashDisplayView.DEVICES,
     )
 
     @Volatile
@@ -141,6 +136,10 @@ class LiveDashPictureSource(context: Context) {
         )
     }
 
+    internal fun updateDisplay(display: DashInputSnapshot) {
+        state = state.copy(display = display)
+    }
+
     fun draw(canvas: Canvas) {
         val current = state
         canvas.drawColor(Color.rgb(5, 6, 13))
@@ -165,13 +164,16 @@ class LiveDashPictureSource(context: Context) {
         val accentStart = (accent and 0x00ffffff) or 0x40000000
         paint.shader = RadialGradient(
             263f,
-            196f,
-            170f,
+            263f,
+            208f,
             accentStart,
             accent,
             Shader.TileMode.CLAMP,
         )
-        canvas.drawCircle(263f, 196f, 170f, paint)
+        val backgroundSave = canvas.save()
+        canvas.clipRect(0f, 0f, 526f, 300f)
+        canvas.drawCircle(263f, 263f, 208f, paint)
+        canvas.restoreToCount(backgroundSave)
         paint.shader = null
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f
@@ -206,9 +208,113 @@ class LiveDashPictureSource(context: Context) {
             paint.color = accent(view)
             paint.strokeWidth = progress + 2f
             canvas.drawCircle(x, y, radius, paint)
+            drawMenuIcon(
+                canvas,
+                view,
+                x,
+                y,
+                radius * 1.08f,
+                blend(-4932390, -16447987, progress),
+            )
         }
         drawText(canvas, label(selected), 176f, 40f, -657409, outlined = true)
         drawText(canvas, "Press to open", 236f, 15f, -4932390)
+    }
+
+    private fun drawMenuIcon(
+        canvas: Canvas,
+        view: DashDisplayView,
+        centerX: Float,
+        centerY: Float,
+        size: Float,
+        color: Int,
+    ) {
+        val saved = canvas.save()
+        canvas.translate(centerX - size / 2f, centerY - size / 2f)
+        canvas.scale(size / 24f, size / 24f)
+        val paint = paint().apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val path = Path()
+        when (view) {
+            DashDisplayView.HOME -> Unit
+            DashDisplayView.SPEED -> {
+                canvas.drawArc(RectF(4f, 4f, 20f, 20f), 135f, 270f, false, paint)
+                canvas.drawLine(12f, 12f, 17f, 7f, paint)
+                canvas.drawCircle(12f, 12f, 1.2f, paint)
+            }
+            DashDisplayView.MAP -> {
+                path.moveTo(3f, 6f)
+                path.lineTo(9f, 3.5f)
+                path.lineTo(15f, 6f)
+                path.lineTo(21f, 3.5f)
+                path.lineTo(21f, 18f)
+                path.lineTo(15f, 20.5f)
+                path.lineTo(9f, 18f)
+                path.lineTo(3f, 20.5f)
+                path.close()
+                canvas.drawPath(path, paint)
+                canvas.drawLine(9f, 4f, 9f, 18f, paint)
+                canvas.drawLine(15f, 6f, 15f, 20f, paint)
+            }
+            DashDisplayView.TRAIL -> {
+                path.moveTo(4f, 19f)
+                path.cubicTo(7f, 17f, 6f, 12f, 11f, 13f)
+                path.cubicTo(16f, 14f, 13f, 7f, 20f, 5f)
+                canvas.drawPath(path, paint)
+                canvas.drawCircle(4f, 19f, 1.5f, paint)
+                canvas.drawCircle(20f, 5f, 1.5f, paint)
+            }
+            DashDisplayView.MUSIC -> {
+                path.moveTo(14f, 5f)
+                path.lineTo(20f, 4f)
+                path.lineTo(20f, 16f)
+                canvas.drawPath(path, paint)
+                canvas.drawLine(14f, 5f, 14f, 17f, paint)
+                canvas.drawCircle(11f, 18f, 3f, paint)
+                canvas.drawCircle(17f, 17f, 3f, paint)
+            }
+            DashDisplayView.YOUTUBE -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawRoundRect(RectF(3f, 6f, 21f, 18f), 3f, 3f, paint)
+                paint.color = -15460042
+                path.moveTo(10f, 8.5f)
+                path.lineTo(16f, 12f)
+                path.lineTo(10f, 15.5f)
+                path.close()
+                canvas.drawPath(path, paint)
+            }
+            DashDisplayView.CALLS -> {
+                path.moveTo(7f, 4f)
+                path.cubicTo(5f, 4f, 4f, 6f, 5f, 9f)
+                path.cubicTo(7f, 14f, 10f, 17f, 15f, 19f)
+                path.cubicTo(18f, 20f, 20f, 19f, 20f, 17f)
+                path.lineTo(16f, 14f)
+                path.lineTo(13f, 16f)
+                path.cubicTo(10f, 14f, 9f, 13f, 8f, 10f)
+                path.lineTo(10f, 7f)
+                path.close()
+                canvas.drawPath(path, paint)
+            }
+            DashDisplayView.WEATHER -> {
+                canvas.drawArc(RectF(3f, 4f, 21f, 20f), 180f, 180f, false, paint)
+                canvas.drawLine(3f, 12f, 21f, 12f, paint)
+                canvas.drawLine(12f, 12f, 12f, 19f, paint)
+                path.moveTo(12f, 19f)
+                path.cubicTo(12f, 22f, 17f, 22f, 16f, 19f)
+                canvas.drawPath(path, paint)
+            }
+            DashDisplayView.DEVICES -> {
+                canvas.drawArc(RectF(4f, 3f, 20f, 21f), 180f, 180f, false, paint)
+                canvas.drawRoundRect(RectF(3f, 11f, 7f, 17f), 1.5f, 1.5f, paint)
+                canvas.drawRoundRect(RectF(17f, 11f, 21f, 17f), 1.5f, 1.5f, paint)
+            }
+        }
+        canvas.restoreToCount(saved)
     }
 
     private fun drawSpeed(canvas: Canvas, state: State) {

@@ -17,6 +17,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,6 +53,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
@@ -73,6 +76,7 @@ import com.siva.reautoshare.platform.DashInputController
 import com.siva.reautoshare.platform.DashProtocolClient
 import com.siva.reautoshare.platform.DashProtocolPhase
 import com.siva.reautoshare.platform.DashProtocolSnapshot
+import com.siva.reautoshare.platform.DASH_PICTURE_INTERVAL_MILLIS
 import com.siva.reautoshare.platform.DashSpeedDesign
 import com.siva.reautoshare.platform.DashSpeedColour
 import com.siva.reautoshare.platform.DashSpeedLook
@@ -80,11 +84,14 @@ import com.siva.reautoshare.platform.DashSpeedRead
 import com.siva.reautoshare.platform.DashSpeedSky
 import com.siva.reautoshare.platform.DashSpeedTop
 import com.siva.reautoshare.platform.DashPictureEncoder
+import com.siva.reautoshare.platform.DASH_PICTURES_PER_SECOND
 import com.siva.reautoshare.platform.DashRideSnapshotPolicy
 import com.siva.reautoshare.platform.LiveDashGpsSource
 import com.siva.reautoshare.platform.LiveDashGpsSnapshot
 import com.siva.reautoshare.platform.LiveDashCallSource
 import com.siva.reautoshare.platform.LiveDashPictureSource
+import com.siva.reautoshare.platform.LocalDashSimulator
+import com.siva.reautoshare.platform.LocalDashSimulatorSnapshot
 import com.siva.reautoshare.platform.GroupConnectionPhase
 import com.siva.reautoshare.platform.GroupRideController
 import com.siva.reautoshare.platform.GroupRideSnapshot
@@ -545,6 +552,7 @@ private fun MainNavigation(
     val testSound = remember { DeviceTestSound(context) }
     val bikeConnectionController = remember { BikeConnectionController(context) }
     val dashProtocol = remember { DashProtocolClient(context) }
+    val localDashSimulator = remember { LocalDashSimulator() }
     val dashInputController = remember {
         DashInputController(context, callSource, testSound) {
             bluetoothWatcher.start()
@@ -553,7 +561,13 @@ private fun MainNavigation(
         }
     }
     val dashPictureSource = remember(context) { LiveDashPictureSource(context) }
-    dashProtocol.onDashButton = dashInputController::hear
+    val dashInputScope = rememberCoroutineScope()
+    dashProtocol.onDashButton = { code ->
+        dashInputController.hear(code)
+        dashInputScope.launch {
+            dashPictureSource.updateDisplay(dashInputController.snapshot())
+        }
+    }
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
     val settingsStore = remember { LocalSettingsStore(context) }
@@ -571,6 +585,7 @@ private fun MainNavigation(
     var dashConnection by remember { mutableStateOf(liveDashState.connection()) }
     var bikeConnection by remember { mutableStateOf(bikeConnectionController.snapshot()) }
     var dashProtocolState by remember { mutableStateOf(dashProtocol.snapshot()) }
+    var localDashState by remember { mutableStateOf(localDashSimulator.snapshot()) }
     var dashProtocolSession by remember { mutableStateOf(dashProtocol.sessionId()) }
     var dashProtocolWasLive by remember { mutableStateOf(false) }
     var nearbyBikes by remember { mutableStateOf(emptyList<NearbyBikeWifi>()) }
@@ -718,7 +733,7 @@ private fun MainNavigation(
             dashConnection = liveDashState.connection()
             bikeConnection = bikeConnectionController.snapshot()
             val network = bikeConnectionController.currentNetwork()
-            if (network != null &&
+            if (!localDashSimulator.snapshot().running && network != null &&
                 bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED
             ) {
                 dashProtocol.start(
@@ -726,7 +741,7 @@ private fun MainNavigation(
                     bikeConnection.wifiName.orEmpty(),
                     patient = settingsStore.autoConnect(),
                 )
-            } else {
+            } else if (!localDashSimulator.snapshot().running) {
                 dashProtocol.stop(
                     preserveReconnect = bikeConnection.phase in setOf(
                         com.siva.reautoshare.platform.BikeConnectionPhase.CONNECTING,
@@ -736,6 +751,7 @@ private fun MainNavigation(
                 )
             }
             dashProtocolState = dashProtocol.snapshot()
+            localDashState = localDashSimulator.snapshot()
             if (dashProtocol.shouldStopBikeReconnect()) {
                 bikeConnectionController.stopAutomaticReconnectAfterDashFailure()
             }
@@ -795,14 +811,18 @@ private fun MainNavigation(
                 }
             }
             when (
-                dashRidePolicy.update(
-                    phase = dashProtocolState.phase,
-                    recordWithDash = settingsStore.recordWithDash(),
-                    dashStartedRide = rideRecorder.startedByDash(),
-                    nowMillis = System.nanoTime() / 1_000_000L,
-                    stopAfterMinutes = settingsStore.stopAfterMinutes(),
-                    patient = settingsStore.autoConnect(),
-                )
+                if (localDashState.running) {
+                    DashRideAction.NONE
+                } else {
+                    dashRidePolicy.update(
+                        phase = dashProtocolState.phase,
+                        recordWithDash = settingsStore.recordWithDash(),
+                        dashStartedRide = rideRecorder.startedByDash(),
+                        nowMillis = System.nanoTime() / 1_000_000L,
+                        stopAfterMinutes = settingsStore.stopAfterMinutes(),
+                        patient = settingsStore.autoConnect(),
+                    )
+                }
             ) {
                 DashRideAction.NONE -> Unit
                 DashRideAction.START -> {
@@ -846,7 +866,9 @@ private fun MainNavigation(
                     }
                 }
             }
-            if (dashProtocol.hasConfirmedPicture() && !dashProtocolWasLive) {
+            if (!localDashState.running &&
+                dashProtocol.hasConfirmedPicture() && !dashProtocolWasLive
+            ) {
                 bikeConnectionController.markDashLive()
                 dashProtocolWasLive = true
             }
@@ -891,7 +913,7 @@ private fun MainNavigation(
         if (pictureFlowActive) {
             val encoder = runCatching {
                 DashPictureEncoder(
-                    picturesPerSecond = 4,
+                    picturesPerSecond = DASH_PICTURES_PER_SECOND,
                     source = dashPictureSource::draw,
                     onEncoded = { frame ->
                         dashProtocol.sendPicture(frame, dashProtocolSession)
@@ -920,7 +942,7 @@ private fun MainNavigation(
                             encoder.draw()
                             dashProtocol.markPictureDrawn(now, dashProtocolSession)
                         }
-                        delay(20L)
+                        delay(DASH_PICTURE_INTERVAL_MILLIS)
                     }
                 } catch (_: IllegalStateException) {
                     val message = "The dash picture encoder stopped"
@@ -946,6 +968,7 @@ private fun MainNavigation(
         onDispose {
             dashProtocol.onDashButton = null
             dashProtocol.close()
+            localDashSimulator.close()
             bikeConnectionController.close()
         }
     }
@@ -1063,6 +1086,44 @@ private fun MainNavigation(
                     connection = dashConnection,
                     bikeConnection = bikeConnection,
                     protocol = dashProtocolState,
+                    localSimulator = localDashState,
+                    previewSource = dashPictureSource,
+                    onStartLocalSimulator = {
+                        dashProtocol.stop()
+                        bikeConnectionController.disconnect()
+                        bikeConnection = bikeConnectionController.snapshot()
+                        dashProtocolWasLive = false
+                        try {
+                            localDashSimulator.start()
+                            if (dashProtocol.startLocalSimulator()) {
+                                onMessage("Local dash simulator connected")
+                            } else {
+                                localDashSimulator.stop()
+                                onMessage(
+                                    dashProtocol.snapshot().message
+                                        ?: "Local dash protocol could not start",
+                                )
+                            }
+                        } catch (exception: java.io.IOException) {
+                            localDashSimulator.stop()
+                            onMessage("Local dash simulator could not start: ${exception.message}")
+                        } catch (exception: java.security.GeneralSecurityException) {
+                            localDashSimulator.stop()
+                            onMessage("Local dash simulator key could not be created: ${exception.message}")
+                        }
+                        localDashState = localDashSimulator.snapshot()
+                        dashProtocolState = dashProtocol.snapshot()
+                        dashProtocolSession = dashProtocol.sessionId()
+                    },
+                    onStopLocalSimulator = {
+                        dashProtocol.stop()
+                        localDashSimulator.stop()
+                        dashProtocolState = dashProtocol.snapshot()
+                        dashProtocolSession = dashProtocol.sessionId()
+                        localDashState = localDashSimulator.snapshot()
+                        dashProtocolWasLive = false
+                    },
+                    onSimulatorButton = localDashSimulator::sendButton,
                     nearbyBikes = nearbyBikes,
                     liveRide = liveRide,
                     locationAllowed = locationAllowed,
@@ -1078,6 +1139,8 @@ private fun MainNavigation(
                     },
                     onConnectBike = { bike, password ->
                         dashProtocol.stop()
+                        localDashSimulator.stop()
+                        localDashState = localDashSimulator.snapshot()
                         dashProtocol.resetReconnectHistory()
                         dashProtocolState = dashProtocol.snapshot()
                         dashProtocolSession = dashProtocol.sessionId()
@@ -1087,6 +1150,8 @@ private fun MainNavigation(
                     },
                     onDisconnectBike = {
                         dashProtocol.stop()
+                        localDashSimulator.stop()
+                        localDashState = localDashSimulator.snapshot()
                         dashProtocol.resetReconnectHistory()
                         bikeConnectionController.disconnect()
                         bikeConnection = bikeConnectionController.snapshot()
@@ -1888,6 +1953,11 @@ private fun DashScreen(
     connection: DashConnectionSnapshot,
     bikeConnection: BikeConnectionSnapshot,
     protocol: DashProtocolSnapshot,
+    localSimulator: LocalDashSimulatorSnapshot,
+    previewSource: LiveDashPictureSource,
+    onStartLocalSimulator: () -> Unit,
+    onStopLocalSimulator: () -> Unit,
+    onSimulatorButton: (Int) -> Unit,
     nearbyBikes: List<NearbyBikeWifi>,
     liveRide: LiveRideSnapshot,
     locationAllowed: Boolean,
@@ -1966,7 +2036,78 @@ private fun DashScreen(
         music.title != null -> music.title
         else -> "No song metadata available"
     }
+    val previewAnimationFrame = remember(localSimulator.running) { mutableIntStateOf(0) }
+    LaunchedEffect(localSimulator.running) {
+        if (localSimulator.running) {
+            while (isActive) {
+                delay(DASH_PICTURE_INTERVAL_MILLIS)
+                previewAnimationFrame.intValue++
+            }
+        }
+    }
     ScreenList {
+        if (localSimulator.running) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Local dash preview", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (protocol.signedIn) "Local protocol connected"
+                        else protocol.message ?: "Starting local dash protocol",
+                        color = Color(0xFF9CA4B7),
+                    )
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(526f / 300f)
+                            .drawWithContent {
+                                previewAnimationFrame.intValue
+                                drawContent()
+                            },
+                    ) {
+                        val canvas = drawContext.canvas.nativeCanvas
+                        val saved = canvas.save()
+                        canvas.scale(size.width / 526f, size.height / 300f)
+                        previewSource.draw(canvas)
+                        canvas.restoreToCount(saved)
+                    }
+                    Text(
+                        "${localSimulator.completedFrames} frames · " +
+                            "${localSimulator.receivedPackets} RTP packets received",
+                        color = Color(0xFF9CA4B7),
+                    )
+                    Text(
+                        "Preview mirrors the app's outgoing screen; the simulator does not decode H.264.",
+                        color = Color(0xFF9CA4B7),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("Left" to 10, "Select" to 24, "Right" to 9, "Back" to 21)
+                            .forEach { (label, code) ->
+                                OutlinedButton(
+                                    onClick = { onSimulatorButton(code) },
+                                    enabled = protocol.signedIn,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text(label) }
+                            }
+                    }
+                    OutlinedButton(
+                        onClick = onStopLocalSimulator,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Stop local preview") }
+                }
+            }
+        } else {
+            OutlinedButton(
+                onClick = onStartLocalSimulator,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Preview dash without the bike") }
+        }
         ActionCard("Your dash", connectionText) {
             if (protocol.signedIn) {
                 onMessage(protocol.message ?: "Dash protocol signed in")

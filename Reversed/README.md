@@ -31,6 +31,18 @@ The APK is `app/build/outputs/apk/debug/app-debug.apk`. `local.properties`
 points at the SDK used for validation on this machine; Android Studio may
 rewrite it for another SDK location.
 
+## Local dash preview
+
+Open the **Dash** tab and choose **Preview dash without the bike**. The app
+starts an in-process loopback UDP dash simulator and runs the same protocol and
+picture pipeline used for a bike connection; it does not join bike Wi-Fi.
+The preview displays the app's outgoing Canvas scene and offers simulated
+left/select/right/back controls. The menu opens with Music selected, with
+Maps on the left and YouTube on the right, and animates focus changes.
+It does not decode the H.264 RTP stream, so the preview is not a video-decoding
+or bike-compatibility test. Choose **Stop local preview**
+before connecting to a real bike.
+
 ## Evidence and scope
 
 The supplied APK set now includes `base.apk` plus three configuration splits:

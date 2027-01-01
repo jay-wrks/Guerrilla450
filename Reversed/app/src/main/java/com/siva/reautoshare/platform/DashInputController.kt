@@ -32,7 +32,7 @@ enum class DashDeviceControl {
 
 data class DashInputSnapshot(
     val view: DashDisplayView = DashDisplayView.HOME,
-    val focus: Int = 0,
+    val focus: Int = 1,
     val musicControl: DashMusicControl = DashMusicControl.PLAY_PAUSE,
     val chosenAtMillis: Long = 0L,
     val musicBesideAtMillis: Long = 0L,
@@ -112,14 +112,9 @@ class DashInputController internal constructor(
     )
 
     private val ring = listOf(
-        DashDisplayView.SPEED,
         DashDisplayView.MAP,
-        DashDisplayView.WEATHER,
         DashDisplayView.MUSIC,
         DashDisplayView.YOUTUBE,
-        DashDisplayView.CALLS,
-        DashDisplayView.TRAIL,
-        DashDisplayView.DEVICES,
     )
     private var dashHolds = true
     private var lastWasSecondSet = false

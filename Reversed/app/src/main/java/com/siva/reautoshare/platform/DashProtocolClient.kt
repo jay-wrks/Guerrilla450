@@ -78,6 +78,9 @@ class DashProtocolClient(context: Context) {
     private var lagMeter: DashLagMeter? = null
     @Volatile
     private var closed = true
+    private var localSimulatorMode = false
+    private var controlDestinationPort = TALK_PORT
+    private var pictureDestinationPort = PICTURE_PORT
     private var counter = 0
     @Volatile
     private var sessionId = 0L
@@ -114,6 +117,52 @@ class DashProtocolClient(context: Context) {
 
     fun hasConfirmedPicture(): Boolean = synchronized(lock) {
         previouslyOpened
+    }
+
+    fun startLocalSimulator(): Boolean = synchronized(lock) {
+        stopLocked()
+        resetReconnectHistoryLocked()
+        retryWifiName = null
+        sessionId++
+        val activeSession = sessionId
+        network = null
+        wifiName = LocalDashSimulator.LOCAL_WIFI_NAME
+        localSimulatorMode = true
+        controlDestinationPort = LocalDashSimulator.CONTROL_PORT
+        pictureDestinationPort = LocalDashSimulator.VIDEO_PORT
+        closed = false
+        val openedSockets = mutableListOf<DatagramSocket>()
+        return try {
+            loggedDashPackets = 0
+            loggedPictureSession = null
+            val talk = openLocal().also(openedSockets::add)
+            val report = openLocal().also(openedSockets::add)
+            val picture = openLocal().also(openedSockets::add)
+            sockets = listOf(talk, report)
+            pictureSocket = picture
+            pictureStream = PictureStreamPacketizer()
+            picturePace = DashPicturePace(DASH_PICTURES_PER_SECOND)
+            lagMeter = DashLagMeter()
+            state = DashProtocolSnapshot(
+                DashProtocolPhase.WAITING_FOR_DASH,
+                "Connecting to the local dash simulator",
+            )
+            openedSockets.clear()
+            val address = checkNotNull(networkInfo(null))
+            sockets.forEach { socket ->
+                executor.execute { receive(socket, activeSession) }
+            }
+            executor.execute { greet(talk, address, activeSession) }
+            true
+        } catch (exception: IOException) {
+            openedSockets.forEach(DatagramSocket::close)
+            stopLocked()
+            state = DashProtocolSnapshot(
+                DashProtocolPhase.FAILED,
+                "Local dash protocol sockets could not be opened: ${exception.message}",
+            )
+            false
+        }
     }
 
     fun start(network: Network, wifiName: String, patient: Boolean): Boolean = synchronized(lock) {
@@ -157,7 +206,7 @@ class DashProtocolClient(context: Context) {
             sockets = listOf(talk, report)
             pictureSocket = picture
             pictureStream = PictureStreamPacketizer()
-            picturePace = DashPicturePace(4)
+            picturePace = DashPicturePace(DASH_PICTURES_PER_SECOND)
             lagMeter = DashLagMeter()
             openedSockets.clear()
             state = DashProtocolSnapshot(
@@ -332,7 +381,7 @@ class DashProtocolClient(context: Context) {
                     loggedPictureSession = expectedSessionId
                 }
                 packets.forEach {
-                    socket.send(DatagramPacket(it, it.size, target, PICTURE_PORT))
+                    socket.send(DatagramPacket(it, it.size, target, pictureDestinationPort))
                 }
                 val now = clock()
                 lagMeter?.sent(frame.full, frame.drawnAtMillis, now)
@@ -939,6 +988,12 @@ class DashProtocolClient(context: Context) {
             }
         }
 
+    private fun openLocal(): DatagramSocket =
+        DatagramSocket(null).also { socket ->
+            socket.reuseAddress = true
+            socket.bind(InetSocketAddress(0))
+        }
+
     private fun send(
         socket: DatagramSocket,
         target: InetAddress,
@@ -947,7 +1002,7 @@ class DashProtocolClient(context: Context) {
     ): Boolean = synchronized(lock) {
         if (!isActiveSession(expectedSessionId)) return false
         try {
-            socket.send(DatagramPacket(bytes, bytes.size, target, TALK_PORT))
+            socket.send(DatagramPacket(bytes, bytes.size, target, controlDestinationPort))
             true
         } catch (_: IOException) {
             disconnectForRetry(
@@ -1065,10 +1120,20 @@ class DashProtocolClient(context: Context) {
         signedInSession = null
         direct = false
         refusals = 0
+        localSimulatorMode = false
+        controlDestinationPort = TALK_PORT
+        pictureDestinationPort = PICTURE_PORT
         synchronized(signal) { signal.notifyAll() }
     }
 
     private fun networkInfo(network: Network?): NetworkInfo? {
+        if (localSimulatorMode) {
+            return NetworkInfo(
+                dash = LOOPBACK,
+                ownAddress = LOOPBACK_OTHER,
+                everyone = LOOPBACK,
+            )
+        }
         if (network == null) return null
         val links: LinkProperties = connectivity.getLinkProperties(network) ?: return null
         val ownLink = links.linkAddresses
@@ -1119,7 +1184,7 @@ class DashProtocolClient(context: Context) {
         val countsSender: Boolean = true,
     )
 
-    private data class DashField(val group: Int, val item: Int, val value: ByteArray)
+    internal data class DashField(val group: Int, val item: Int, val value: ByteArray)
 
     private object DashMessageCodec {
         private val phone = "K1G ".toByteArray(Charsets.UTF_8)
@@ -1181,6 +1246,10 @@ class DashProtocolClient(context: Context) {
         const val PICTURE_PORT = 5000
         const val GREETING_ATTEMPTS = 4
         const val GREETING_TIMEOUT_MS = 5_000L
+        val LOOPBACK: InetAddress =
+            InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val LOOPBACK_OTHER: InetAddress =
+            InetAddress.getByAddress(byteArrayOf(127, 0, 0, 2))
     }
 
     internal class PictureStreamPacketizer {

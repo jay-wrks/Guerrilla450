@@ -288,8 +288,8 @@ ShareSheet generation, and route-service road enrichment remain unavailable.
 The original `platform/PictureEncoder.java` format is recoverable
 (MediaCodec AVC, 526x300, callback `Encoded` frames), but its `PictureSource`
 is an active `DashPainter`/Canvas owner that is not present in the current
-Compose recreation. No synthetic image producer was connected to the
-port-5000 transport.
+Compose recreation. The recreation uses a source-backed Canvas producer
+instead; its visual parity remains approximate.
 
 The current implementation now adds `DashPictureEncoder.kt`, matching the
 recoverable MediaCodec lifecycle (AVC 526x300 input surface, bitrate/profile
@@ -315,8 +315,40 @@ original key-frame flag and `drawnAtMillis` is consumed by lag measurement.
 The encoder now fails if no first output frame arrives within five seconds or
 if output stalls after starting.
 
+## Local dash simulator
+
+- **Implemented:** `LocalDashSimulator.kt` binds loopback UDP control/video
+  ports 22000/25000, creates an ephemeral RSA keypair, completes the recovered
+  key/sign-in exchange, counts incoming RTP packets, and sends full-frame
+  acknowledgements. The client uses ephemeral local sockets and routes the
+  regular dash protocol and encoded picture stream to those local ports.
+- **Implemented:** the Dash tab can start/stop the local server, show the
+  current outgoing Canvas scene, display received packet/frame counts, and
+  send left/select/right/back input codes through the simulated protocol.
+  Starting the simulator disconnects the app's current bike Wi-Fi session.
+- **Implemented:** the menu opens on Music, with Maps on its left and YouTube
+  on its right; focus changes animate through interpolation on the dash's
+  250 ms picture interval, and dash-button input refreshes the displayed scene
+  immediately instead of waiting for the periodic dashboard poll. The menu's
+  circular accent background shares the menu arc's center and 208 px radius.
+- **Limitation:** this simulator does not decode H.264 or reproduce an actual
+  bike dash. The in-app image is the shared pre-encoder Canvas source; packet
+  receipt and acknowledgement test the transport flow, not video decoding or
+  motorcycle compatibility.
+- **Validation:** `LocalDashSimulatorTest` performs a local RSA sign-in and
+  sends an RTP marker packet, then verifies the simulator's picture ACK. The
+  debug build and unit tests pass. On the connected Motorola Edge 50 Pro, the
+  preview reached full-picture confirmation and displayed the new Devices
+  selection in a screenshot captured 100 ms after a simulated Left press; the
+  app remained in the foreground. The preview now shares the same 4 fps target
+  and 250 ms redraw interval as the outgoing picture encoder. This aligns its
+  update cadence with the dash stream; it does not validate real-bike behavior.
+
 ## Active live dashboard path
 
+- **Implemented:** outgoing H.264 pictures use a shared 4-frames-per-second
+  target (about 250 ms per frame), with protocol pacing unchanged. The local
+  preview redraws on that same interval.
 - **Direct current-project trace:** `MainActivity.kt` calls
   `setContent { ReAutoShareApp(...) }`; the active dashboard is the private
   Compose `DashScreen` inside `ReAutoShareApp.kt`. `DashboardView.java` is not

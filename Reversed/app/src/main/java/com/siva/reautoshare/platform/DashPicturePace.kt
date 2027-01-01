@@ -4,7 +4,10 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToLong
 
-class DashPicturePace(private val most: Int) {
+const val DASH_PICTURES_PER_SECOND = 4
+const val DASH_PICTURE_INTERVAL_MILLIS = 1_000L / DASH_PICTURES_PER_SECOND
+
+class DashPicturePace(private val most: Int = DASH_PICTURES_PER_SECOND) {
     private val drawn = ArrayDeque<Long>()
     private var firstDrawn: Long? = null
     private var lastPartReport: Long? = null
