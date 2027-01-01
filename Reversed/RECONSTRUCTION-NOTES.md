@@ -24,7 +24,7 @@
 - Reproduced the recovered `MainActivity` intent routing for:
   `ACTION_SEND` text, GPX streams, `content://`/`file://` GPX views,
   `reautoshare://join` links, and `open_group`, `open_devices`, and
-  `open_profile` extras.
+  `open_profile` extras; `open_profile` now opens the profile destination.
 - Replaced the custom-view shell with a Compose root in
   `ReAutoShareApp.kt`, including the recovered five tabs (`Ride`, `Dash`,
   `Devices`, `Rides`, `Settings`), first-open motorcycle selection for
@@ -357,20 +357,48 @@ transfer at runtime. Saved bike passwords use the original AndroidKeyStore
 AES/GCM alias and format; reconnect stops safely when the sealed password
 cannot be opened.
 
+## Profile, papers, safety, and export
+
+- **Profile and papers:** `ProfileText`, `ProfileStore`, `Sealer`, and
+  `PaperKind` establish the JSON fields, `noBackupFilesDir/profile` layout,
+  `rider-profile` AES/GCM envelope, paper filenames, 2200-pixel image bound,
+  JPEG quality 88, and four-picture limit per kind. The recreation now edits
+  the recovered rider, motorcycle, policy, paper-date, and service fields;
+  imports, encrypts, views, and removes private paper pictures; and routes
+  `open_profile` notifications to that screen.
+- **Paper reminders:** `Reminders.step`/`quiet`, `PaperReminders.schedule`,
+  and `PaperCheck` establish the 30/7/1/0-day escalation, 22:00–07:00 quiet
+  window, 09:00 daily schedule, and encrypted `told.sealed` history. These
+  date-based reminders are connected to saved paper/insurance dates and
+  service dates. Service due dates use the recovered
+  `lastOn.plusMonths(everyMonths)` rule. Distance-based service alerts remain
+  unavailable: original `Parts.odometer` derives the current reading from
+  service/cost odometer readings plus recorded rides, and that live owner is
+  not yet connected to the reminder worker.
+- **Crash safety:** `CrashAlert.tryCountdown` enters `AlarmKind.TRY`, and
+  `CrashAlarm.COUNTDOWNS` supplies 20/30/45/60 seconds. The app now exposes a
+  persisted, explicitly user-started practice countdown that sends nothing.
+  Original `MotionFeed`/`CrashAlert` detection state and configured emergency
+  contact actions are not recreated; no call or message is sent.
+- **Ride export:** `AppViewModel.gpxFile`, `shareRide`, `shareCosts`,
+  `CostCsv`, and `ShareActions` establish local ride GPX and cost CSV sharing.
+  The existing chooser/FileProvider paths are preserved; cost CSV now also
+  includes the associated ride distance where the local ride record provides
+  it. `ShareMaker`/`SceneryLoader` rely on recovered scenery and map-tile
+  owners that this project does not have, so image/video exports are not
+  fabricated.
+
 ## Incomplete or not testable
 
-- The detailed original Compose screen implementations and navigation graph,
-  full ride/GPS/map engine, first-open tour, maps,
-  first-open tour, maps, ride engine, vehicle telemetry, Bluetooth, media
-  projection, notification listener, accessibility service, crash alarm,
-  file provider, and backend integrations cannot be reconstructed as
-  maintainable behavior from decompilation alone. They are not silently
-  represented as working. The base APK confirms these components exist, but
-  does not provide source-level behavioral certainty.
+- Live crash detection and dispatch are blocked by the missing original
+  `MotionFeed`/`CrashAlert` owner and settings/contact integration.
+- Route following, weather/map services, and scenery-based share images/video
+  remain blocked by missing verified backend contracts and map-tile/scenery
+  runtime owners. No replacement endpoint or generated content is supplied.
 - Original Play licensing and app-protection components were not copied.
-- No emulator/device was available in this environment for install or
-  interactive flow validation; validation is limited to compilation and APK
-  metadata inspection.
+- APK compilation and unit tests do not validate runtime permissions,
+  notifications, storage encryption, Wi-Fi/dash communication, or hardware
+  flows; device availability is reported with the current validation results.
 
 ## Smali/JADX handling
 

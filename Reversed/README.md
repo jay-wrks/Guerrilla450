@@ -49,5 +49,15 @@ projection, notification listener, accessibility, network, and motorcycle
 telemetry behavior require runtime/backend and hardware validation and are
 explicitly not claimed here.
 
+Rider and motorcycle fields and paper images are stored locally using the
+recovered Android Keystore AES/GCM profile format. Paper expiry and
+date-based service reminders follow the recovered daily schedule and
+escalation thresholds; distance-based service reminders need the original
+current-odometer owner, which is not yet connected. The safety screen offers
+only the original user-started practice countdown; live crash detection and
+emergency calls/messages are not implemented. Ride GPX and cost CSV sharing
+are local; scenery-based image/video export remains unavailable without the
+original map-tile pipeline.
+
 See [RECONSTRUCTION-NOTES.md](RECONSTRUCTION-NOTES.md) and
 [failed-jadx-methods.txt](failed-jadx-methods.txt) for details.

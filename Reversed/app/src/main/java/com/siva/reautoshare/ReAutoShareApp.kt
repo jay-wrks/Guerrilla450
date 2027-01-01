@@ -6,12 +6,15 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,6 +47,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +61,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.siva.reautoshare.data.LocalSettingsStore
+import com.siva.reautoshare.data.RiderProfileStore
 import com.siva.reautoshare.platform.BluetoothWatcher
 import com.siva.reautoshare.platform.BikeConnectionController
 import com.siva.reautoshare.platform.BikeConnectionSnapshot
@@ -78,6 +84,10 @@ import com.siva.reautoshare.platform.DashConnectionSnapshot
 import com.siva.reautoshare.platform.LiveDashState
 import com.siva.reautoshare.platform.MusicListener
 import com.siva.reautoshare.platform.MusicSnapshot
+import com.siva.reautoshare.profile.CrashPracticeStore
+import com.siva.reautoshare.profile.PaperDocument
+import com.siva.reautoshare.profile.PaperKind
+import com.siva.reautoshare.profile.RiderProfile
 import com.siva.reautoshare.ride.RideCostRepository
 import com.siva.reautoshare.ride.RideHistoryRecord
 import com.siva.reautoshare.ride.RideHistoryRepository
@@ -102,6 +112,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import android.graphics.Bitmap
 
 private val ReAutoShareColors = darkColorScheme(
     background = Color(0xFF05060D),
@@ -119,9 +130,21 @@ private val motorcycles = listOf("Himalayan 450", "Guerrilla 450", "Bear 650")
 fun ReAutoShareApp(
     activity: Activity,
     externalMessage: String?,
+    profileRequest: Int,
+    riderProfile: RiderProfile,
+    profileLoaded: Boolean,
+    profileLoadError: String?,
+    paperDocuments: List<PaperDocument>,
+    paperPreview: Pair<PaperDocument, Bitmap>?,
     importedRoute: GpxRoute?,
     selectedRouteWayIndex: Int?,
     onMessage: (String) -> Unit,
+    onSaveProfile: (RiderProfile) -> Unit,
+    onAddPaper: (PaperKind, Uri) -> Unit,
+    onOpenPaper: (PaperDocument) -> Unit,
+    onClosePaper: () -> Unit,
+    onRemovePaper: (PaperDocument) -> Unit,
+    onStartCrashPractice: (Long) -> Unit,
     onImportGpx: (Uri) -> Unit,
     onSelectRouteForRide: (Int?) -> Unit,
     onClearImportedRoute: () -> Unit,
@@ -138,6 +161,7 @@ fun ReAutoShareApp(
     val planUnits = remember { LocalSettingsStore(activity) }.units()
     var nearbyAllowed by remember { mutableStateOf(nearbyDevicesAllowed(context)) }
     var locationAllowed by remember { mutableStateOf(locationPermissionGranted(context)) }
+    var notificationsAllowed by remember { mutableStateOf(notificationsCurrentlyAllowed(context)) }
     var bluetoothRevision by remember { mutableIntStateOf(0) }
     val bluetoothWatcher = remember { BluetoothWatcher(context) { bluetoothRevision++ } }
     DisposableEffect(bluetoothWatcher, nearbyAllowed) {
@@ -190,6 +214,15 @@ fun ReAutoShareApp(
             onMessage("Calls need phone and contacts permissions")
         }
     }
+    val notificationPermission = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationsAllowed = notificationsCurrentlyAllowed(context)
+        onMessage(
+            if (granted && notificationsAllowed) "Notifications allowed"
+            else "Allow notifications to receive paper reminders",
+        )
+    }
     val pickGpx = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -231,9 +264,39 @@ fun ReAutoShareApp(
             } else {
                 MainNavigation(
                     externalMessage = externalMessage,
+                    profileRequest = profileRequest,
+                    riderProfile = riderProfile,
+                    profileLoaded = profileLoaded,
+                    profileLoadError = profileLoadError,
+                    paperDocuments = paperDocuments,
+                    paperPreview = paperPreview,
                     importedRoute = importedRoute,
                     selectedRouteWayIndex = selectedRouteWayIndex,
                     onMessage = onMessage,
+                    onSaveProfile = onSaveProfile,
+                    onAddPaper = onAddPaper,
+                    onOpenPaper = onOpenPaper,
+                    onClosePaper = onClosePaper,
+                    onRemovePaper = onRemovePaper,
+                    onStartCrashPractice = onStartCrashPractice,
+                    notificationsAllowed = notificationsAllowed,
+                    onRequestReminderPermission = {
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else if (!notificationsAllowed) {
+                            try {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                )
+                            } catch (_: ActivityNotFoundException) {
+                                openAppDetails(context, onMessage)
+                            }
+                        }
+                    },
                     onOpenPlan = { planOpen = true },
                     onSelectRouteForRide = onSelectRouteForRide,
                     nearbyAllowed = nearbyAllowed,
@@ -312,9 +375,23 @@ private fun FirstOpenScreen(
 @Composable
 private fun MainNavigation(
     externalMessage: String?,
+    profileRequest: Int,
+    riderProfile: RiderProfile,
+    profileLoaded: Boolean,
+    profileLoadError: String?,
+    paperDocuments: List<PaperDocument>,
+    paperPreview: Pair<PaperDocument, Bitmap>?,
     importedRoute: GpxRoute?,
     selectedRouteWayIndex: Int?,
     onMessage: (String) -> Unit,
+    onSaveProfile: (RiderProfile) -> Unit,
+    onAddPaper: (PaperKind, Uri) -> Unit,
+    onOpenPaper: (PaperDocument) -> Unit,
+    onClosePaper: () -> Unit,
+    onRemovePaper: (PaperDocument) -> Unit,
+    onStartCrashPractice: (Long) -> Unit,
+    notificationsAllowed: Boolean,
+    onRequestReminderPermission: () -> Unit,
     onOpenPlan: () -> Unit,
     onSelectRouteForRide: (Int?) -> Unit,
     nearbyAllowed: Boolean,
@@ -330,6 +407,15 @@ private fun MainNavigation(
     onRequestCalls: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var profileOpen by rememberSaveable { mutableStateOf(false) }
+    var safetyOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(profileRequest) {
+        if (profileRequest > 0) {
+            profileOpen = true
+            safetyOpen = false
+            tab = tabs.lastIndex
+        }
+    }
     val context = LocalContext.current
     val rideRecorder = remember { RideRecorder.get(context) }
     val liveDashState = remember { LiveDashState(context) }
@@ -858,7 +944,33 @@ private fun MainNavigation(
                         )
                     }
                 }
-                else -> SettingsScreen(settingsStore, onMessage)
+                else -> when {
+                    profileOpen -> RiderProfileScreen(
+                        profile = riderProfile,
+                        loaded = profileLoaded,
+                        loadError = profileLoadError,
+                        papers = paperDocuments,
+                        preview = paperPreview,
+                        onBack = { profileOpen = false },
+                        onSave = onSaveProfile,
+                        onAddPaper = onAddPaper,
+                        onOpenPaper = onOpenPaper,
+                        onClosePreview = onClosePaper,
+                        onRemovePaper = onRemovePaper,
+                        notificationsAllowed = notificationsAllowed,
+                        onRequestReminderPermission = onRequestReminderPermission,
+                    )
+                    safetyOpen -> SafetyScreen(
+                        onBack = { safetyOpen = false },
+                        onStartPractice = onStartCrashPractice,
+                    )
+                    else -> SettingsScreen(
+                        settingsStore,
+                        onMessage,
+                        onOpenProfile = { profileOpen = true },
+                        onOpenSafety = { safetyOpen = true },
+                    )
+                }
             }
             if (externalMessage != null) {
                 Text(
@@ -1510,6 +1622,12 @@ private fun locationPermissionGranted(context: Context): Boolean {
     }
 }
 
+private fun notificationsCurrentlyAllowed(context: Context): Boolean =
+    (Build.VERSION.SDK_INT < 33 ||
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED) &&
+        NotificationManagerCompat.from(context).areNotificationsEnabled()
+
 private fun gpsIsOn(context: Context): Boolean {
     val locationManager = context.getSystemService(android.location.LocationManager::class.java)
         ?: return false
@@ -2033,7 +2151,12 @@ private fun shareCostsFile(
 }
 
 @Composable
-private fun SettingsScreen(settingsStore: LocalSettingsStore, onMessage: (String) -> Unit) {
+private fun SettingsScreen(
+    settingsStore: LocalSettingsStore,
+    onMessage: (String) -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenSafety: () -> Unit,
+) {
     var units by rememberSaveable { mutableStateOf(settingsStore.units()) }
     var calmMotion by rememberSaveable { mutableStateOf(settingsStore.calmMotion()) }
     var recordWithDash by rememberSaveable { mutableStateOf(settingsStore.recordWithDash()) }
@@ -2084,7 +2207,295 @@ private fun SettingsScreen(settingsStore: LocalSettingsStore, onMessage: (String
         SettingCard("Permissions", "Location, notifications, and devices") {
             onMessage("Permission setup is required")
         }
+        SettingCard("Profile and papers", "Rider, motorcycle, documents, and expiry dates", onOpenProfile)
+        SettingCard(
+            "Crash and safety",
+            "Live crash detection and emergency dispatch are unavailable",
+            onOpenSafety,
+        )
         SettingCard("About", "REAutoShare 1.30.1 recreation") { onMessage("Version 1.30.1") }
+    }
+}
+
+@Composable
+private fun RiderProfileScreen(
+    profile: RiderProfile,
+    loaded: Boolean,
+    loadError: String?,
+    papers: List<PaperDocument>,
+    preview: Pair<PaperDocument, Bitmap>?,
+    onBack: () -> Unit,
+    onSave: (RiderProfile) -> Unit,
+    onAddPaper: (PaperKind, Uri) -> Unit,
+    onOpenPaper: (PaperDocument) -> Unit,
+    onClosePreview: () -> Unit,
+    onRemovePaper: (PaperDocument) -> Unit,
+    notificationsAllowed: Boolean,
+    onRequestReminderPermission: () -> Unit,
+) {
+    var draft by remember { mutableStateOf(profile) }
+    var validation by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedKind by remember { mutableStateOf<PaperKind?>(null) }
+    val paperPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val kind = selectedKind
+        selectedKind = null
+        if (uri != null && kind != null) onAddPaper(kind, uri)
+    }
+    LaunchedEffect(profile) { draft = profile }
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Profile and papers", style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = onBack) { Text("Back") }
+        }
+        when {
+            !loaded -> Text("Loading profile...", color = Color(0xFF9CA4B7))
+            loadError != null -> Text(
+                "Saved profile couldn't be opened. It has not been replaced. $loadError",
+                color = MaterialTheme.colorScheme.primary,
+            )
+            else -> {
+                Text("Rider", style = MaterialTheme.typography.titleMedium)
+                ProfileField("Name", draft.name) { draft = draft.copy(name = it) }
+                ProfileField("Date of birth (YYYY-MM-DD)", draft.born) {
+                    draft = draft.copy(born = it)
+                }
+                val bloodGroups = listOf(
+                    "" to "Not set",
+                    "A_POS" to "A+",
+                    "A_NEG" to "A-",
+                    "B_POS" to "B+",
+                    "B_NEG" to "B-",
+                    "AB_POS" to "AB+",
+                    "AB_NEG" to "AB-",
+                    "O_POS" to "O+",
+                    "O_NEG" to "O-",
+                    "BOMBAY" to "Bombay (hh)",
+                )
+                val bloodIndex = bloodGroups.indexOfFirst { it.first == draft.blood }
+                    .coerceAtLeast(0)
+                OutlinedButton(
+                    onClick = {
+                        draft = draft.copy(
+                            blood = bloodGroups[(bloodIndex + 1) % bloodGroups.size].first,
+                        )
+                    },
+                ) { Text("Blood group: ${bloodGroups[bloodIndex].second}") }
+                ProfileField("Phone", draft.phone) { draft = draft.copy(phone = it) }
+                ProfileField("Address", draft.address, singleLine = false) {
+                    draft = draft.copy(address = it)
+                }
+                ProfileField("Allergies", draft.allergies, singleLine = false) {
+                    draft = draft.copy(allergies = it)
+                }
+                ProfileField("Health notes", draft.health, singleLine = false) {
+                    draft = draft.copy(health = it)
+                }
+                ProfileField("Driving licence number", draft.licenceNumber) {
+                    draft = draft.copy(licenceNumber = it)
+                }
+                ProfileField("Licence expiry (YYYY-MM-DD)", draft.licenceUntil) {
+                    draft = draft.copy(licenceUntil = it)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("Motorcycle", style = MaterialTheme.typography.titleMedium)
+                ProfileField("Maker", draft.maker) { draft = draft.copy(maker = it) }
+                ProfileField("Model", draft.model) { draft = draft.copy(model = it) }
+                ProfileField("Year", draft.bikeYear) { draft = draft.copy(bikeYear = it) }
+                ProfileField("Registration number", draft.plate) {
+                    draft = draft.copy(plate = it)
+                }
+                ProfileField("Colour", draft.colour) { draft = draft.copy(colour = it) }
+                ProfileField("Chassis number", draft.chassis) { draft = draft.copy(chassis = it) }
+                ProfileField("Engine number", draft.engine) { draft = draft.copy(engine = it) }
+                ProfileField("Bought on (YYYY-MM-DD)", draft.bikeBought) {
+                    draft = draft.copy(bikeBought = it)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("Papers and reminders", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Service dates use the saved month interval. Odometer-based reminders need a current odometer reading, which this recreation does not have.",
+                    color = Color(0xFF9CA4B7),
+                )
+                ProfileField("Last service on (YYYY-MM-DD)", draft.serviceLastOn) {
+                    draft = draft.copy(serviceLastOn = it)
+                }
+                ProfileField("Service interval (months)", draft.serviceEveryMonths) {
+                    draft = draft.copy(serviceEveryMonths = it)
+                }
+                ProfileField("Last service odometer (km)", draft.serviceLastKm) {
+                    draft = draft.copy(serviceLastKm = it)
+                }
+                ProfileField("Service interval (km)", draft.serviceEveryKm) {
+                    draft = draft.copy(serviceEveryKm = it)
+                }
+                ProfileField("Service centre", draft.serviceCenter) {
+                    draft = draft.copy(serviceCenter = it)
+                }
+                ProfileField("Service centre phone", draft.serviceCenterPhone) {
+                    draft = draft.copy(serviceCenterPhone = it)
+                }
+                ProfileField("Own-damage insurer", draft.ownDamageInsurer) {
+                    draft = draft.copy(ownDamageInsurer = it)
+                }
+                ProfileField("Own-damage policy number", draft.ownDamageNumber) {
+                    draft = draft.copy(ownDamageNumber = it)
+                }
+                ProfileField("Own-damage cover until (YYYY-MM-DD)", draft.ownDamageUntil) {
+                    draft = draft.copy(ownDamageUntil = it)
+                }
+                ProfileField("Third-party insurer", draft.thirdPartyInsurer) {
+                    draft = draft.copy(thirdPartyInsurer = it)
+                }
+                ProfileField("Third-party policy number", draft.thirdPartyNumber) {
+                    draft = draft.copy(thirdPartyNumber = it)
+                }
+                ProfileField("Third-party cover until (YYYY-MM-DD)", draft.thirdPartyUntil) {
+                    draft = draft.copy(thirdPartyUntil = it)
+                }
+                ProfileField("Claims notes", draft.claims) { draft = draft.copy(claims = it) }
+                ProfileField("Roadside assistance", draft.roadside) {
+                    draft = draft.copy(roadside = it)
+                }
+                ProfileField("Registration (RC) until (YYYY-MM-DD)", draft.registrationUntil) {
+                    draft = draft.copy(registrationUntil = it)
+                }
+                ProfileField("PUC until (YYYY-MM-DD)", draft.pucUntil) {
+                    draft = draft.copy(pucUntil = it)
+                }
+                ToggleCard(
+                    title = "Paper reminders",
+                    subtitle = "Daily checks at 9 a.m.; quiet from 10 p.m. to 7 a.m.",
+                    checked = draft.remind,
+                ) {
+                    if (!draft.remind) onRequestReminderPermission()
+                    draft = draft.copy(remind = !draft.remind)
+                }
+                if (draft.remind && !notificationsAllowed) {
+                    Text(
+                        "Android notifications are disabled; paper reminders cannot be shown.",
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                PaperKind.entries.forEach { kind ->
+                    val kindDocuments = papers.filter { it.kind == kind }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(kind.label, fontWeight = FontWeight.SemiBold)
+                            TextButton(
+                                enabled = kindDocuments.size < RiderProfileStore.MAX_PICTURES_PER_KIND,
+                                onClick = {
+                                    selectedKind = kind
+                                    paperPicker.launch(arrayOf("image/*"))
+                                },
+                            ) { Text("Add picture") }
+                        }
+                        kindDocuments.forEach { document ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                TextButton(onClick = { onOpenPaper(document) }) {
+                                    Text("View paper")
+                                }
+                                TextButton(onClick = { onRemovePaper(document) }) {
+                                    Text("Remove")
+                                }
+                            }
+                        }
+                    }
+                }
+                validation?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        validation = draft.validationError()
+                        if (validation == null) {
+                            onSave(draft)
+                        }
+                    },
+                ) { Text("Save profile") }
+            }
+        }
+    }
+    if (preview != null) {
+        AlertDialog(
+            onDismissRequest = onClosePreview,
+            title = { Text(preview.first.kind.label) },
+            text = {
+                Image(
+                    bitmap = preview.second.asImageBitmap(),
+                    contentDescription = preview.first.kind.label,
+                    modifier = Modifier.fillMaxWidth().height(460.dp),
+                    contentScale = ContentScale.Fit,
+                )
+            },
+            confirmButton = { TextButton(onClick = onClosePreview) { Text("Close") } },
+        )
+    }
+}
+
+@Composable
+private fun ProfileField(
+    label: String,
+    value: String,
+    singleLine: Boolean = true,
+    onValueChange: (String) -> Unit,
+) {
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = singleLine,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun SafetyScreen(
+    onBack: () -> Unit,
+    onStartPractice: (Long) -> Unit,
+) {
+    var countdown by rememberSaveable { mutableIntStateOf(1) }
+    val choices = CrashPracticeStore.COUNTDOWNS
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Crash and safety", style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = onBack) { Text("Back") }
+        }
+        Text(
+            "Live crash detection and emergency dispatch are unavailable because the original motion and alarm state is not present.",
+            color = Color(0xFF9CA4B7),
+        )
+        Text("Try countdown", style = MaterialTheme.typography.titleMedium)
+        Text("Practice only. It sends no call or message.")
+        OutlinedButton(onClick = { countdown = (countdown + 1) % choices.size }) {
+            Text("${choices[countdown] / 1000} seconds")
+        }
+        Button(onClick = { onStartPractice(choices[countdown]) }) {
+            Text("Start practice countdown")
+        }
     }
 }
 

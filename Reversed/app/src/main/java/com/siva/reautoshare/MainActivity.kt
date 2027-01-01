@@ -2,6 +2,7 @@ package com.siva.reautoshare
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -9,10 +10,18 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.siva.reautoshare.ride.GpxRoute
 import com.siva.reautoshare.ride.GpxRouteStore
+import com.siva.reautoshare.data.RiderProfileStore
+import com.siva.reautoshare.platform.PaperReminders
+import com.siva.reautoshare.profile.CrashPracticeStore
+import com.siva.reautoshare.profile.PaperDocument
+import com.siva.reautoshare.profile.PaperKind
+import com.siva.reautoshare.profile.RiderProfile
+import com.siva.reautoshare.ui.CrashAlarmActivity
 import java.io.IOException
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -21,9 +30,16 @@ import java.util.concurrent.Executors
 class MainActivity : ComponentActivity() {
     private val importExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var externalMessage by mutableStateOf<String?>(null)
+    private var profileRequest by mutableIntStateOf(0)
+    private var riderProfile by mutableStateOf(RiderProfile())
+    private var profileLoaded by mutableStateOf(false)
+    private var profileLoadError by mutableStateOf<String?>(null)
+    private var paperDocuments by mutableStateOf(emptyList<PaperDocument>())
+    private var paperPreview by mutableStateOf<Pair<PaperDocument, Bitmap>?>(null)
     private var importedRoute by mutableStateOf<GpxRoute?>(null)
     private var selectedRouteWayIndex by mutableStateOf<Int?>(null)
     private lateinit var routeStore: GpxRouteStore
+    private lateinit var riderProfileStore: RiderProfileStore
     private val routePreferences by lazy {
         getSharedPreferences("route_state", MODE_PRIVATE)
     }
@@ -31,14 +47,37 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         routeStore = GpxRouteStore(File(filesDir, "routes"))
+        riderProfileStore = RiderProfileStore(File(noBackupFilesDir, "profile"))
         selectedRouteWayIndex = routePreferences.getInt(KEY_ROUTE_WAY, -1).takeIf { it >= 0 }
         setContent {
             ReAutoShareApp(
                 activity = this,
                 externalMessage = externalMessage,
+                profileRequest = profileRequest,
+                riderProfile = riderProfile,
+                profileLoaded = profileLoaded,
+                profileLoadError = profileLoadError,
+                paperDocuments = paperDocuments,
+                paperPreview = paperPreview,
                 importedRoute = importedRoute,
                 selectedRouteWayIndex = selectedRouteWayIndex,
                 onMessage = { externalMessage = it },
+                onSaveProfile = ::saveProfile,
+                onAddPaper = ::addPaper,
+                onOpenPaper = ::openPaper,
+                onClosePaper = {
+                    paperPreview?.second?.takeIf { !it.isRecycled }?.recycle()
+                    paperPreview = null
+                },
+                onRemovePaper = ::removePaper,
+                onStartCrashPractice = { duration ->
+                    val store = CrashPracticeStore(this)
+                    if (store.start(duration)) {
+                        startActivity(Intent(this, CrashAlarmActivity::class.java))
+                    } else {
+                        externalMessage = "That practice countdown duration isn't available"
+                    }
+                },
                 onImportGpx = ::importGpx,
                 onSelectRouteForRide = { wayIndex ->
                     if (wayIndex != null &&
@@ -73,6 +112,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        importExecutor.execute {
+            try {
+                val savedProfile = riderProfileStore.load()
+                val savedPapers = riderProfileStore.listPapers()
+                runOnUiThread {
+                    riderProfile = savedProfile
+                    paperDocuments = savedPapers
+                    profileLoaded = true
+                }
+            } catch (exception: IOException) {
+                Log.w("MainActivity", "The saved profile couldn't be restored", exception)
+                runOnUiThread {
+                    profileLoadError = exception.message ?: "The saved profile couldn't be read"
+                    profileLoaded = true
+                }
+            }
+        }
         if (state == null) {
             handleIntent(intent)
         }
@@ -89,7 +145,7 @@ class MainActivity : ComponentActivity() {
         when {
             intent.getBooleanExtra("open_group", false) -> externalMessage = "Group ride"
             intent.getBooleanExtra("open_devices", false) -> externalMessage = "Devices"
-            intent.getBooleanExtra("open_profile", false) -> externalMessage = "Profile"
+            intent.getBooleanExtra("open_profile", false) -> profileRequest++
             Intent.ACTION_SEND == intent.action -> handleSend(intent)
             Intent.ACTION_VIEW == intent.action -> handleView(intent.data)
         }
@@ -158,6 +214,96 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun saveProfile(profile: RiderProfile) {
+        importExecutor.execute {
+            try {
+                riderProfileStore.save(profile)
+                val savedProfile = riderProfileStore.load()
+                val savedPapers = riderProfileStore.listPapers()
+                if (savedProfile.remind) {
+                    PaperReminders.schedule(this)
+                    PaperReminders.check(this)
+                } else {
+                    PaperReminders.cancel(this)
+                }
+                runOnUiThread {
+                    riderProfile = savedProfile
+                    paperDocuments = savedPapers
+                    profileLoadError = null
+                    externalMessage = "Profile saved"
+                }
+            } catch (exception: IOException) {
+                Log.w("MainActivity", "The profile couldn't be saved", exception)
+                runOnUiThread {
+                    externalMessage = exception.message ?: "The profile couldn't be saved"
+                }
+            } catch (exception: IllegalArgumentException) {
+                runOnUiThread {
+                    externalMessage = exception.message ?: "Check the profile fields"
+                }
+            }
+        }
+    }
+
+    private fun addPaper(kind: PaperKind, uri: Uri) {
+        importExecutor.execute {
+            try {
+                riderProfileStore.addPaper(kind, uri, contentResolver)
+                val savedPapers = riderProfileStore.listPapers()
+                runOnUiThread {
+                    paperDocuments = savedPapers
+                    externalMessage = "${kind.label} picture saved"
+                }
+            } catch (exception: IOException) {
+                Log.w("MainActivity", "The paper picture couldn't be saved", exception)
+                runOnUiThread {
+                    externalMessage = exception.message ?: "The paper picture couldn't be saved"
+                }
+            } catch (exception: SecurityException) {
+                runOnUiThread { externalMessage = "Picture access was denied" }
+            }
+        }
+    }
+
+    private fun openPaper(document: PaperDocument) {
+        importExecutor.execute {
+            try {
+                val bitmap = riderProfileStore.loadPaper(document)
+                runOnUiThread {
+                    paperPreview?.second?.takeIf { !it.isRecycled }?.recycle()
+                    paperPreview = document to bitmap
+                }
+            } catch (exception: IOException) {
+                Log.w("MainActivity", "The paper picture couldn't be opened", exception)
+                runOnUiThread {
+                    externalMessage = exception.message ?: "The paper picture couldn't be opened"
+                }
+            }
+        }
+    }
+
+    private fun removePaper(document: PaperDocument) {
+        importExecutor.execute {
+            try {
+                riderProfileStore.removePaper(document)
+                val savedPapers = riderProfileStore.listPapers()
+                runOnUiThread {
+                    if (paperPreview?.first == document) {
+                        paperPreview?.second?.takeIf { !it.isRecycled }?.recycle()
+                        paperPreview = null
+                    }
+                    paperDocuments = savedPapers
+                    externalMessage = "${document.kind.label} picture removed"
+                }
+            } catch (exception: IOException) {
+                Log.w("MainActivity", "The paper picture couldn't be removed", exception)
+                runOnUiThread {
+                    externalMessage = exception.message ?: "The paper picture couldn't be removed"
+                }
+            }
+        }
+    }
+
     private fun displayName(uri: Uri): String {
         try {
             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -185,6 +331,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        paperPreview?.second?.takeIf { !it.isRecycled }?.recycle()
         importExecutor.shutdownNow()
         super.onDestroy()
     }

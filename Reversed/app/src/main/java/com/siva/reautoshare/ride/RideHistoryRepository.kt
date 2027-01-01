@@ -286,6 +286,9 @@ class RideHistoryRepository(context: Context) {
     }
 }
 
+internal fun rideKilometresCsv(distanceMeters: Double): String =
+    "%.1f".format(Locale.ROOT, distanceMeters / 1000.0)
+
 data class RideCostRecord(
     val id: Long,
     val kind: String,
@@ -365,6 +368,9 @@ class RideCostRepository(context: Context) {
             rows.forEach { cost ->
                 val local = Instant.ofEpochMilli(cost.atMillis).atZone(zone)
                 val rideStart = cost.rideId?.let(startById::get)
+                val rideKm = cost.rideId?.let { id ->
+                    rides.firstOrNull { it.id == id }?.distanceMeters
+                }?.let(::rideKilometresCsv) ?: ""
                 val rideText = rideStart?.let {
                     val rideLocal = Instant.ofEpochMilli(it).atZone(zone)
                     "${rideLocal.format(day)} ${rideLocal.format(time)}"
@@ -390,7 +396,7 @@ class RideCostRepository(context: Context) {
                     "%.2f".format(Locale.ROOT, cost.pricePerLitre()),
                     if (cost.full) "yes" else "",
                     cost.odometerKm?.let { "%.0f".format(Locale.ROOT, it) } ?: "",
-                    "",
+                    rideKm,
                     if (cost.kind != "FILL_UP") "yes" else "no",
                 )
                 append(fields.joinToString(",") { csvCell(it) }).append('\n')
