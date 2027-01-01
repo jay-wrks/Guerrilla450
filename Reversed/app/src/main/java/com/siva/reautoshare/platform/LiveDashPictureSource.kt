@@ -69,6 +69,9 @@ class LiveDashPictureSource {
         weather: DashWeatherCopy = DashWeatherCopy.forEnabled(rainEnabled),
         selectedRouteWay: GpxRoute.Way? = null,
         routeProgress: GpxRouteProgress? = null,
+        speedDesign: DashSpeedDesign = DashSpeedDesign.DEFAULT,
+        navigationGuidance: String? = null,
+        navigationArrival: String? = null,
     ) {
         state = State(
             liveRide,
@@ -78,6 +81,9 @@ class LiveDashPictureSource {
             weather,
             selectedRouteWay,
             routeProgress,
+            speedDesign,
+            navigationGuidance,
+            navigationArrival,
         )
     }
 
@@ -87,7 +93,14 @@ class LiveDashPictureSource {
         when (current.display.view) {
             DashDisplayView.HOME -> drawHome(canvas, current.display)
             DashDisplayView.SPEED ->
-                drawSpeed(canvas, current.liveRide, current.units, current.display)
+                drawSpeed(
+                    canvas,
+                    current.liveRide,
+                    current.units,
+                    current.display,
+                    current.speedDesign,
+                    current.navigationArrival,
+                )
             DashDisplayView.MAP -> drawMap(canvas, current)
             DashDisplayView.WEATHER -> drawWeather(canvas, current.weather)
             DashDisplayView.MUSIC -> drawMusic(canvas, current.music, current.display)
@@ -157,6 +170,8 @@ class LiveDashPictureSource {
         ride: LiveRideSnapshot,
         units: String,
         display: DashInputSnapshot,
+        speedDesign: DashSpeedDesign,
+        navigationArrival: String?,
     ) {
         val miles = units == "mi"
         val metresPerUnit = if (miles) 1609.344 else 1000.0
@@ -207,12 +222,12 @@ class LiveDashPictureSource {
         }
         if (!ride.speedAvailable) {
             drawText(canvas, "Speed unavailable", 174f, 27f, -657409, outlined = true)
-            drawSpeedDetails(canvas, ride, units, display)
+            drawSpeedDetails(canvas, ride, units, display, speedDesign, navigationArrival)
             return
         }
         drawText(canvas, shownSpeed.roundToInt().toString(), 188f, 122f, -657409, outlined = true)
         drawText(canvas, if (miles) "mph" else "km/h", 218f, 24f, -4932390)
-        drawSpeedDetails(canvas, ride, units, display)
+        drawSpeedDetails(canvas, ride, units, display, speedDesign, navigationArrival)
     }
 
     private fun drawSpeedDetails(
@@ -220,10 +235,11 @@ class LiveDashPictureSource {
         ride: LiveRideSnapshot,
         units: String,
         display: DashInputSnapshot,
+        speedDesign: DashSpeedDesign,
+        navigationArrival: String?,
     ) {
         val miles = units == "mi"
         val distanceUnit = if (miles) "mi" else "km"
-        val heightUnit = if (miles) "ft" else "m"
         val page = Math.floorMod(display.speedPage, DEFAULT_SPEED_PAGE_COUNT)
         val readings = when (page) {
             0 -> buildList {
@@ -232,39 +248,8 @@ class LiveDashPictureSource {
                     add("${formatRideDistance(ride.distanceMeters, units)} $distanceUnit")
                 }
             }
-            1 -> {
-                val averageSpeed = if (ride.active && ride.movingMillis > 0L) {
-                    (ride.distanceMeters / (ride.movingMillis / 1_000.0)).toFloat()
-                } else {
-                    null
-                }
-                listOf(
-                    "Average ${averageSpeed?.let { formatRideSpeed(it, units) } ?: "–"}" +
-                        if (averageSpeed == null) "" else " ${if (miles) "mph" else "km/h"}",
-                    "Top ${
-                        if (ride.active) formatRideSpeed(ride.topSpeedMetersPerSecond, units)
-                        else "–"
-                    }" + if (ride.active) " ${if (miles) "mph" else "km/h"}" else "",
-                    "Moving ${if (ride.active) speedHours(ride.movingMillis) else "–"}" +
-                        if (ride.active) " h" else "",
-                )
-            }
-            else -> {
-                val height = ride.heightMeters?.let {
-                    (if (miles) it / 0.3048f else it).roundToInt().toString()
-                }
-                val climbed = ride.climbedMeters?.let {
-                    (if (miles) it / 0.3048f else it).roundToInt().toString()
-                }
-                val timePattern = if (display.hours24) "HH:mm" else "h:mm a"
-                val clock = LocalTime.now().format(
-                    DateTimeFormatter.ofPattern(timePattern, Locale.getDefault()),
-                )
-                listOf(
-                    "Height ${height ?: "–"}" + if (height == null) "" else " $heightUnit",
-                    "Climbed ${climbed ?: "–"}" + if (climbed == null) "" else " $heightUnit",
-                    "Clock $clock",
-                )
+            else -> speedDesign.sets[page].map { read ->
+                speedReading(read, ride, units, display, navigationArrival)
             }
         }
         if (readings.isNotEmpty()) {
@@ -278,6 +263,71 @@ class LiveDashPictureSource {
                 maxWidth = 440f,
             )
         }
+    }
+
+    private fun speedReading(
+        read: DashSpeedRead,
+        ride: LiveRideSnapshot,
+        units: String,
+        display: DashInputSnapshot,
+        navigationArrival: String?,
+    ): String {
+        val miles = units == "mi"
+        val speedUnit = if (miles) "mph" else "km/h"
+        val heightUnit = if (miles) "ft" else "m"
+        val elapsedMillis = if (ride.active && ride.startMillis > 0L) {
+            (System.currentTimeMillis() - ride.startMillis).coerceAtLeast(0L)
+        } else {
+            null
+        }
+        val (value, unit) = when (read) {
+            DashSpeedRead.DISTANCE ->
+                if (ride.active) formatRideDistance(ride.distanceMeters, units) to distanceUnit(units)
+                else null to null
+            DashSpeedRead.TIME -> elapsedMillis?.let { speedHours(it) to "h" } ?: (null to null)
+            DashSpeedRead.AVERAGE -> if (ride.active && ride.movingMillis > 0L) {
+                formatRideSpeed(
+                    (ride.distanceMeters / (ride.movingMillis / 1_000.0)).toFloat(),
+                    units,
+                ) to speedUnit
+            } else {
+                null to null
+            }
+            DashSpeedRead.TOP -> if (ride.active) {
+                formatRideSpeed(ride.topSpeedMetersPerSecond, units) to speedUnit
+            } else {
+                null to null
+            }
+            DashSpeedRead.MOVING -> if (ride.active) speedHours(ride.movingMillis) to "h"
+                else null to null
+            DashSpeedRead.STOPPED -> elapsedMillis?.let {
+                speedHours((it - ride.movingMillis).coerceAtLeast(0L)) to "h"
+            } ?: (null to null)
+            DashSpeedRead.HEIGHT -> ride.heightMeters?.let {
+                (if (miles) it / 0.3048f else it).roundToInt().toString() to heightUnit
+            } ?: (null to null)
+            DashSpeedRead.CLIMBED -> if (ride.active) {
+                ride.climbedMeters?.let {
+                    (if (miles) it / 0.3048f else it).roundToInt().toString() to heightUnit
+                } ?: (null to null)
+            } else {
+                null to null
+            }
+            DashSpeedRead.HEADING -> ride.bearingDegrees?.let {
+                "${compassName(it)} ${it.roundToInt()}°"
+            } to null
+            DashSpeedRead.CLOCK -> {
+                val pattern = if (display.hours24) "HH:mm" else "h:mm a"
+                LocalTime.now().format(
+                    DateTimeFormatter.ofPattern(pattern, Locale.getDefault()),
+                ) to null
+            }
+            DashSpeedRead.ARRIVAL -> navigationArrival to null
+            DashSpeedRead.COST -> null to null
+            DashSpeedRead.BATTERY -> display.phoneBatteryPercent?.let { it.toString() to "%" }
+                ?: (null to null)
+        }
+        return "${read.label} ${value ?: "–"}${unit?.let { " $it" }.orEmpty()}"
     }
 
     private fun drawMap(canvas: Canvas, state: State) {
@@ -330,6 +380,9 @@ class LiveDashPictureSource {
         canvas.drawCircle(trailX(points.last()), trailY(points.last()), 8f, paint)
         drawText(canvas, "S", 145f, 12f, -657409, centerX = trailX(points.first()))
         drawText(canvas, "E", 145f, 12f, -657409, centerX = trailX(points.last()))
+        state.navigationGuidance?.let {
+            drawText(canvas, it, 67f, 16f, -657409, outlined = true, maxWidth = 460f)
+        }
 
         val progress = state.routeProgress
         if (progress != null) {
@@ -368,7 +421,7 @@ class LiveDashPictureSource {
                 -4932390,
             )
         }
-        drawText(canvas, "Saved GPX preview · map tiles unavailable", 294f, 11f, -7432261)
+        drawText(canvas, "Route line only · map tiles unavailable", 294f, 11f, -7432261)
     }
 
     private fun distanceUnit(units: String) = if (units == "mi") "mi" else "km"
@@ -1239,6 +1292,9 @@ class LiveDashPictureSource {
         val weather: DashWeatherCopy = DashWeatherCopy.forEnabled(false),
         val selectedRouteWay: GpxRoute.Way? = null,
         val routeProgress: GpxRouteProgress? = null,
+        val speedDesign: DashSpeedDesign = DashSpeedDesign.DEFAULT,
+        val navigationGuidance: String? = null,
+        val navigationArrival: String? = null,
     )
 
     private companion object {

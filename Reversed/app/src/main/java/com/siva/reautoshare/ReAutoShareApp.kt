@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +29,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -45,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
@@ -69,9 +73,12 @@ import com.siva.reautoshare.platform.DashInputController
 import com.siva.reautoshare.platform.DashProtocolClient
 import com.siva.reautoshare.platform.DashProtocolPhase
 import com.siva.reautoshare.platform.DashProtocolSnapshot
+import com.siva.reautoshare.platform.DashSpeedDesign
+import com.siva.reautoshare.platform.DashSpeedRead
 import com.siva.reautoshare.platform.DashPictureEncoder
 import com.siva.reautoshare.platform.DashRideSnapshotPolicy
 import com.siva.reautoshare.platform.LiveDashGpsSource
+import com.siva.reautoshare.platform.LiveDashGpsSnapshot
 import com.siva.reautoshare.platform.LiveDashCallSource
 import com.siva.reautoshare.platform.LiveDashPictureSource
 import com.siva.reautoshare.platform.GroupConnectionPhase
@@ -111,6 +118,11 @@ import com.siva.reautoshare.ride.DashRidePolicy
 import com.siva.reautoshare.ride.GpxRoute
 import com.siva.reautoshare.ride.GpxRouteProgress
 import com.siva.reautoshare.ride.GpxRouteProgressTracker
+import com.siva.reautoshare.ride.PlannedNavigation
+import com.siva.reautoshare.ride.RoutePaceTracker
+import com.siva.reautoshare.ride.RouteDestination
+import com.siva.reautoshare.ride.RoutePlanningRepository
+import com.siva.reautoshare.ride.RoutePlanningResult
 import com.siva.reautoshare.ride.formatRideDistance
 import com.siva.reautoshare.ride.formatRideDuration
 import com.siva.reautoshare.ride.formatRideSpeed
@@ -185,6 +197,21 @@ fun ReAutoShareApp(
     var nearbyAllowed by remember { mutableStateOf(nearbyDevicesAllowed(context)) }
     var locationAllowed by remember { mutableStateOf(locationPermissionGranted(context)) }
     var notificationsAllowed by remember { mutableStateOf(notificationsCurrentlyAllowed(context)) }
+    val liveDashGps = remember { LiveDashGpsSource(context) }
+    var currentGps by remember { mutableStateOf(liveDashGps.snapshot()) }
+    var plannedNavigation by remember { mutableStateOf<PlannedNavigation?>(null) }
+    DisposableEffect(liveDashGps, locationAllowed) {
+        if (locationAllowed && !liveDashGps.start()) {
+            onMessage("Live GPS updates are unavailable")
+        }
+        onDispose { liveDashGps.close() }
+    }
+    LaunchedEffect(liveDashGps, locationAllowed) {
+        while (isActive) {
+            currentGps = liveDashGps.snapshot()
+            delay(500L)
+        }
+    }
     var bluetoothRevision by remember { mutableIntStateOf(0) }
     val bluetoothWatcher = remember { BluetoothWatcher(context) { bluetoothRevision++ } }
     DisposableEffect(bluetoothWatcher, nearbyAllowed) {
@@ -271,6 +298,8 @@ fun ReAutoShareApp(
                     externalMessage = externalMessage,
                     importedRoute = importedRoute,
                     selectedRouteWayIndex = selectedRouteWayIndex,
+                    plannedNavigation = plannedNavigation,
+                    currentGps = currentGps,
                     units = planUnits,
                     onBack = { planOpen = false },
                     onImportGpx = {
@@ -282,7 +311,29 @@ fun ReAutoShareApp(
                         if (wayIndex != null) planOpen = false
                     },
                     onClearRoute = onClearImportedRoute,
-                    onMessage = onMessage,
+                    onStartNavigation = {
+                        plannedNavigation = it
+                        planOpen = false
+                        onMessage("Route ready to follow to ${it.destination.name}")
+                    },
+                    onStopNavigation = {
+                        plannedNavigation = null
+                        onMessage("Route guidance stopped")
+                    },
+                    onRequestLocation = {
+                        if (Build.VERSION.SDK_INT >= 23) {
+                            locationPermission.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ) + if (Build.VERSION.SDK_INT >= 33) {
+                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    emptyArray()
+                                },
+                            )
+                        }
+                    },
                 )
             } else {
                 MainNavigation(
@@ -297,6 +348,12 @@ fun ReAutoShareApp(
                     paperPreview = paperPreview,
                     importedRoute = importedRoute,
                     selectedRouteWayIndex = selectedRouteWayIndex,
+                    plannedNavigation = plannedNavigation,
+                    liveDashGps = liveDashGps,
+                    onStopNavigation = {
+                        plannedNavigation = null
+                        onMessage("Route guidance stopped")
+                    },
                     onMessage = onMessage,
                     onSaveProfile = onSaveProfile,
                     onAddPaper = onAddPaper,
@@ -411,6 +468,9 @@ private fun MainNavigation(
     paperPreview: Pair<PaperDocument, Bitmap>?,
     importedRoute: GpxRoute?,
     selectedRouteWayIndex: Int?,
+    plannedNavigation: PlannedNavigation?,
+    liveDashGps: LiveDashGpsSource,
+    onStopNavigation: () -> Unit,
     onMessage: (String) -> Unit,
     onSaveProfile: (RiderProfile) -> Unit,
     onAddPaper: (PaperKind, Uri) -> Unit,
@@ -477,7 +537,6 @@ private fun MainNavigation(
         onDispose { groupRideController.close() }
     }
     val liveDashState = remember { LiveDashState(context) }
-    val liveDashGps = remember { LiveDashGpsSource(context) }
     val callSource = remember { LiveDashCallSource(context) }
     val testSound = remember { DeviceTestSound(context) }
     val bikeConnectionController = remember { BikeConnectionController(context) }
@@ -500,8 +559,10 @@ private fun MainNavigation(
     bikeConnectionController.autoReconnect = settingsStore.autoConnect()
     var activeRide by rememberSaveable { mutableStateOf(rideRecorder.isActive()) }
     var liveRide by remember { mutableStateOf(rideRecorder.snapshot()) }
-    val selectedRouteWay = importedRoute?.ways?.getOrNull(selectedRouteWayIndex ?: -1)
+    val selectedRouteWay = plannedNavigation?.way
+        ?: importedRoute?.ways?.getOrNull(selectedRouteWayIndex ?: -1)
     val routeProgressTracker = remember { GpxRouteProgressTracker() }
+    val routePaceTracker = remember { RoutePaceTracker() }
     var routeProgress by remember { mutableStateOf<GpxRouteProgress?>(null) }
     var dashConnection by remember { mutableStateOf(liveDashState.connection()) }
     var bikeConnection by remember { mutableStateOf(bikeConnectionController.snapshot()) }
@@ -564,11 +625,8 @@ private fun MainNavigation(
             onMessage("The saved ride is paused; allow location and resume it")
         }
     }
-    DisposableEffect(liveDashGps, locationAllowed) {
-        if (locationAllowed && !liveDashGps.start()) {
-            onMessage("Live GPS updates are unavailable")
-        }
-        onDispose { liveDashGps.close() }
+    LaunchedEffect(plannedNavigation) {
+        routePaceTracker.reset()
     }
     LaunchedEffect(
         rideRecorder,
@@ -576,6 +634,7 @@ private fun MainNavigation(
         locationAllowed,
         importedRoute,
         selectedRouteWayIndex,
+        plannedNavigation,
     ) {
         routeProgressTracker.reset()
         routeProgress = null
@@ -634,6 +693,24 @@ private fun MainNavigation(
                 null
             }
             routeProgress = routeProgressSnapshot
+            if (plannedNavigation != null && routeProgressSnapshot != null) {
+                routePaceTracker.add(
+                    mergedRide.lastFixMillis,
+                    routeProgressSnapshot.alongMeters,
+                )
+            }
+            val navigationGuidance = plannedNavigation?.let { navigation ->
+                when {
+                    routeProgressSnapshot == null -> "Waiting for a fresh GPS fix"
+                    routeProgressSnapshot.offRouteMeters > 60.0 ->
+                        "Route guidance unavailable · " +
+                            "${formatRideDistance(routeProgressSnapshot.offRouteMeters, settingsStore.units())} from route"
+                    else -> navigation.nextTurn(
+                        routeProgressSnapshot.alongMeters,
+                        settingsStore.units(),
+                    )
+                }
+            }
             dashConnection = liveDashState.connection()
             bikeConnection = bikeConnectionController.snapshot()
             val network = bikeConnectionController.currentNetwork()
@@ -770,15 +847,31 @@ private fun MainNavigation(
             music = liveDashState.music()
             dashInputController.updateCalls(callSource.snapshot())
             dashInputController.updateDevices(deviceSnapshots, nearbyAllowed)
+            val dashDisplay = dashInputController.snapshot()
+            val navigationArrival = if (
+                routeProgressSnapshot != null && routeProgressSnapshot.offRouteMeters <= 60.0
+            ) {
+                plannedNavigation?.arrivalText(
+                    routeProgressSnapshot.alongMeters,
+                    System.currentTimeMillis(),
+                    dashDisplay.hours24,
+                    plannedNavigation?.let(routePaceTracker::scale) ?: 1.0,
+                )
+            } else {
+                null
+            }
             dashPictureSource.update(
                 liveRide,
                 music,
                 settingsStore.units(),
-                dashInputController.snapshot(),
+                dashDisplay,
                 rainEnabled,
                 DashWeatherCopy.forSnapshot(rainEnabled, weatherStatus, weatherNow),
                 selectedRouteWay,
                 routeProgressSnapshot,
+                settingsStore.speedDesign(),
+                navigationGuidance,
+                navigationArrival,
             )
             delay(500L)
         }
@@ -928,7 +1021,11 @@ private fun MainNavigation(
                     units = units,
                     selectedRouteWay = selectedRouteWay,
                     routeProgress = routeProgress,
-                    onClearRoute = { onSelectRouteForRide(null) },
+                    plannedNavigation = plannedNavigation,
+                    onClearRoute = {
+                        if (plannedNavigation != null) onStopNavigation()
+                        else onSelectRouteForRide(null)
+                    },
                     hasLastRide = rides.isNotEmpty(),
                     onStart = startRide,
                     onStop = {
@@ -1369,6 +1466,7 @@ private fun RideScreen(
     units: String,
     selectedRouteWay: GpxRoute.Way?,
     routeProgress: GpxRouteProgress?,
+    plannedNavigation: PlannedNavigation?,
     onClearRoute: () -> Unit,
     hasLastRide: Boolean,
     onStart: () -> Unit,
@@ -1382,7 +1480,10 @@ private fun RideScreen(
     ScreenList {
         BrandCard()
         if (selectedRouteWay != null) {
-            Text("Selected GPX way", style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (plannedNavigation != null) "Following route" else "Selected GPX way",
+                style = MaterialTheme.typography.titleMedium,
+            )
             Text(
                 "${selectedRouteWay.name} · " +
                     "${formatRideDistance(selectedRouteWay.lengthMeters, units)} $units",
@@ -1403,10 +1504,24 @@ private fun RideScreen(
                 },
                 color = Color(0xFF9CA4B7),
             )
-            Text(
-                "Turn-by-turn needs route-service steps; they are not present in this GPX.",
-                color = Color(0xFF9CA4B7),
-            )
+            if (plannedNavigation != null) {
+                Text(
+                    if (routeProgress == null) "Waiting for a fresh GPS fix for the next turn."
+                    else if (routeProgress.offRouteMeters > 60.0) {
+                        "Route guidance unavailable · " +
+                            "${formatRideDistance(routeProgress.offRouteMeters, units)} from route."
+                    } else {
+                        plannedNavigation.nextTurn(routeProgress.alongMeters, units)
+                            ?: "Next turn unavailable."
+                    },
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                Text(
+                    "Turn-by-turn needs route-service steps; they are not present in this GPX.",
+                    color = Color(0xFF9CA4B7),
+                )
+            }
             OutlinedButton(onClick = onClearRoute, modifier = Modifier.fillMaxWidth()) {
                 Text("Clear selected route")
             }
@@ -1512,14 +1627,24 @@ private fun PlanScreen(
     externalMessage: String?,
     importedRoute: GpxRoute?,
     selectedRouteWayIndex: Int?,
+    plannedNavigation: PlannedNavigation?,
+    currentGps: LiveDashGpsSnapshot,
     units: String,
     onBack: () -> Unit,
     onImportGpx: () -> Unit,
     onSelectRoute: (Int?) -> Unit,
     onClearRoute: () -> Unit,
-    onMessage: (String) -> Unit,
+    onStartNavigation: (PlannedNavigation) -> Unit,
+    onStopNavigation: () -> Unit,
+    onRequestLocation: () -> Unit,
 ) {
     var destination by rememberSaveable { mutableStateOf("") }
+    var places by remember { mutableStateOf(emptyList<RouteDestination>()) }
+    var routeMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var routing by remember { mutableStateOf(false) }
+    val routeRepository = remember { RoutePlanningRepository() }
+    val scope = rememberCoroutineScope()
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1529,7 +1654,7 @@ private fun PlanScreen(
             Text("Plan a ride", style = MaterialTheme.typography.headlineSmall)
         }
         Text(
-            "Search a place, import a route, or open a shared plan.",
+            "Search with Photon and route with Valhalla, or import a GPX route.",
             color = Color(0xFF9CA4B7),
         )
         TextField(
@@ -1542,14 +1667,94 @@ private fun PlanScreen(
         Button(
             onClick = {
                 if (destination.isBlank()) {
-                    onMessage("Enter a destination")
+                    routeMessage = "Enter a destination"
                 } else {
-                    onMessage("Route search needs a verified routing service")
+                    places = emptyList()
+                    routeMessage = null
+                    searching = true
+                    scope.launch {
+                        when (
+                            val result = routeRepository.search(
+                                destination,
+                                currentGps.latitude.takeIf { currentGps.ready },
+                                currentGps.longitude.takeIf { currentGps.ready },
+                            )
+                        ) {
+                            is RoutePlanningResult.Found -> {
+                                places = result.value
+                                routeMessage = if (places.isEmpty()) "No places found" else null
+                            }
+                            is RoutePlanningResult.Failed -> routeMessage = result.message
+                        }
+                        searching = false
+                    }
                 }
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Search")
+            Text(if (searching) "Searching…" else "Search")
+        }
+        Text(
+            if (currentGps.ready) {
+                "A fresh GPS fix is available. Its coordinates are sent to the route service."
+            } else {
+                "Allow location and wait for a fresh GPS fix before requesting a route."
+            },
+            color = Color(0xFF9CA4B7),
+        )
+        if (!currentGps.ready) {
+            TextButton(
+                onClick = onRequestLocation,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Allow location for route guidance")
+            }
+        }
+        if (routing) {
+            Text("Requesting a motorcycle route…", color = MaterialTheme.colorScheme.primary)
+        }
+        if (routeMessage != null) {
+            Text(routeMessage.orEmpty(), color = MaterialTheme.colorScheme.primary)
+        }
+        places.forEach { place ->
+            ActionCard(
+                place.name,
+                place.label,
+            ) {
+                val latitude = currentGps.latitude
+                val longitude = currentGps.longitude
+                if (!currentGps.ready || latitude == null || longitude == null) {
+                    routeMessage = "A fresh GPS fix is needed to request a route"
+                } else {
+                    routing = true
+                    routeMessage = null
+                    scope.launch {
+                        when (
+                            val result = routeRepository.route(
+                                latitude,
+                                longitude,
+                                place,
+                                currentGps.bearingDegrees,
+                            )
+                        ) {
+                            is RoutePlanningResult.Found -> onStartNavigation(result.value)
+                            is RoutePlanningResult.Failed -> routeMessage = result.message
+                        }
+                        routing = false
+                    }
+                }
+            }
+        }
+        plannedNavigation?.let { navigation ->
+            Text("Following route", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "${navigation.destination.label} · " +
+                    "${formatRideDistance(navigation.way.lengthMeters, units)} $units",
+                color = MaterialTheme.colorScheme.primary,
+            )
+            OutlinedButton(onClick = onStopNavigation, modifier = Modifier.fillMaxWidth()) {
+                Text("Stop route guidance")
+            }
         }
         OutlinedButton(onClick = onImportGpx, modifier = Modifier.fillMaxWidth()) {
             Text("Import GPX route")
@@ -1585,7 +1790,7 @@ private fun PlanScreen(
                     }
                 }
                 Text(
-                    "Road matching and dash turn-by-turn need the original route service, which isn't configured here.",
+                    "This imported GPX contains route geometry only. Turn guidance is available for routes returned by the route service.",
                     color = Color(0xFF9CA4B7),
                 )
             }
@@ -2574,6 +2779,8 @@ private fun SettingsScreen(
     var stopAfterMinutes by rememberSaveable {
         mutableIntStateOf(settingsStore.stopAfterMinutes())
     }
+    var speedDesign by remember { mutableStateOf(settingsStore.speedDesign()) }
+    var speedPagesOpen by rememberSaveable { mutableStateOf(false) }
     ScreenList {
         SettingCard("Motorcycle", settingsStore.bikeName())
         SettingCard("Units", if (units == "km") "Kilometres (km/h)" else "Miles (mph)") {
@@ -2605,6 +2812,38 @@ private fun SettingsScreen(
         ) {
             calmMotion = !calmMotion
             settingsStore.setCalmMotion(calmMotion)
+        }
+        SettingCard(
+            "Speed readings",
+            "After a press: ${speedDesign.sets[1].joinToString(" · ") { it.label }}; " +
+                "after two: ${speedDesign.sets[2].joinToString(" · ") { it.label }}",
+        ) {
+            speedPagesOpen = !speedPagesOpen
+        }
+        if (speedPagesOpen) {
+            Text(
+                "Choose the three readings shown on each classic speed page. " +
+                    "Unavailable values remain unavailable on the dash.",
+                color = Color(0xFF9CA4B7),
+            )
+            SpeedReadingSetEditor(
+                title = "After a press",
+                page = 1,
+                design = speedDesign,
+                onChange = {
+                    speedDesign = it
+                    settingsStore.setSpeedDesign(it)
+                },
+            )
+            SpeedReadingSetEditor(
+                title = "After two presses",
+                page = 2,
+                design = speedDesign,
+                onChange = {
+                    speedDesign = it
+                    settingsStore.setSpeedDesign(it)
+                },
+            )
         }
         ToggleCard(
             title = "Connect by itself",
@@ -2640,6 +2879,46 @@ private fun SettingsScreen(
             onOpenSafety,
         )
         SettingCard("About", "REAutoShare 1.30.1 recreation") { onMessage("Version 1.30.1") }
+    }
+}
+
+@Composable
+private fun SpeedReadingSetEditor(
+    title: String,
+    page: Int,
+    design: DashSpeedDesign,
+    onChange: (DashSpeedDesign) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        design.sets[page].forEachIndexed { slot, read ->
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(
+                    onClick = { expanded = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("${slot + 1}. ${read.label}")
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                ) {
+                    DashSpeedRead.entries.forEach { choice ->
+                        DropdownMenuItem(
+                            text = { Text(choice.label) },
+                            onClick = {
+                                expanded = false
+                                onChange(design.with(page, slot, choice))
+                            },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

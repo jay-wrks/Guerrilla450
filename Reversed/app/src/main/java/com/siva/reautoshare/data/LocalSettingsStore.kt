@@ -1,6 +1,7 @@
 package com.siva.reautoshare.data
 
 import android.content.Context
+import com.siva.reautoshare.platform.DashSpeedDesign
 
 /** Local subset of Settings whose defaults and labels are visible in the recovered UI. */
 class LocalSettingsStore(context: Context) {
@@ -25,6 +26,9 @@ class LocalSettingsStore(context: Context) {
 
     fun bikeName(): String = preferences.getString(KEY_BIKE, "No motorcycle selected")
         ?: "No motorcycle selected"
+
+    fun speedDesign(): DashSpeedDesign =
+        DashSpeedDesign.fromPreference(preferences.getString(KEY_SPEED_SETS, null))
 
     fun setUnits(value: String) {
         require(value == "km" || value == "mi") { "Unsupported units: $value" }
@@ -61,6 +65,10 @@ class LocalSettingsStore(context: Context) {
         preferences.edit().putString(KEY_BIKE, value.trim()).apply()
     }
 
+    fun setSpeedDesign(value: DashSpeedDesign) {
+        preferences.edit().putString(KEY_SPEED_SETS, value.toPreferenceValue()).apply()
+    }
+
     private companion object {
         const val KEY_UNITS = "units"
         const val KEY_CALM_MOTION = "calm_motion"
@@ -69,6 +77,7 @@ class LocalSettingsStore(context: Context) {
         const val KEY_RAIN_ON = "rain_on"
         const val KEY_RAIN_WARN = "rain_warn_on_dash"
         const val KEY_BIKE = "bike_name"
+        const val KEY_SPEED_SETS = "speed_sets"
         const val KEY_STOP_AFTER = "stop_after_minutes"
         const val DEFAULT_STOP_AFTER = 10
         val STOP_AFTER_CHOICES = setOf(10, 30, 60, 120)
