@@ -14,6 +14,7 @@ class DashSessionRuntime(context: Context) {
     val bikeConnectionController = BikeConnectionController(appContext)
     val dashProtocol = DashProtocolClient(appContext)
     val localDashSimulator = LocalDashSimulator()
+    val screenMirror = ScreenMirror(appContext)
     val dashInputController = DashInputController(
         appContext,
         callSource,
@@ -21,6 +22,10 @@ class DashSessionRuntime(context: Context) {
     ) { false }
     val dashPictureSource = LiveDashPictureSource(appContext)
     val settingsStore = LocalSettingsStore(appContext)
+
+    init {
+        dashPictureSource.attachScreenMirror(screenMirror)
+    }
 
     @Volatile
     var plannedNavigation: PlannedNavigation? = null

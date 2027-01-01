@@ -81,6 +81,8 @@ class LiveDashPictureSource(context: Context) {
 
     @Volatile
     private var state = State()
+    @Volatile
+    private var screenMirror: ScreenMirror? = null
     private var shownSpeed = 0f
     private var shownFocus = Float.NaN
 
@@ -140,16 +142,31 @@ class LiveDashPictureSource(context: Context) {
         state = state.copy(display = display)
     }
 
+    internal fun attachScreenMirror(mirror: ScreenMirror) {
+        screenMirror = mirror
+    }
+
     fun draw(canvas: Canvas) {
         val current = state
         canvas.drawColor(Color.rgb(5, 6, 13))
+        if (current.display.view == DashDisplayView.YOUTUBE) {
+            val mirror = screenMirror
+            if (mirror == null) {
+                drawYoutube(canvas, current.music, current.display, null, current.liveRide)
+            } else {
+                mirror.withFrame { frame ->
+                    drawYoutube(canvas, current.music, current.display, frame, current.liveRide)
+                }
+            }
+            return
+        }
         when (current.display.view) {
             DashDisplayView.HOME -> drawHome(canvas, current.display)
             DashDisplayView.SPEED -> drawSpeed(canvas, current)
             DashDisplayView.MAP -> drawMap(canvas, current)
             DashDisplayView.WEATHER -> drawWeather(canvas, current.weather)
             DashDisplayView.MUSIC -> drawMusic(canvas, current.music, current.display)
-            DashDisplayView.YOUTUBE -> drawYoutube(canvas, current.music, current.display)
+            DashDisplayView.YOUTUBE -> drawYoutube(canvas, current.music, current.display, null, current.liveRide)
             DashDisplayView.CALLS -> drawCalls(canvas, current.display)
             DashDisplayView.TRAIL -> drawTrail(canvas, current.liveRide, current.units)
             DashDisplayView.DEVICES -> drawDevices(canvas, current.display)
@@ -1498,16 +1515,21 @@ class LiveDashPictureSource(context: Context) {
         canvas: Canvas,
         music: MusicSnapshot,
         display: DashInputSnapshot,
+        screenFrame: ScreenMirrorFrame?,
+        liveRide: LiveRideSnapshot,
     ) {
         val controlMessage = display.activeControlMessage(SystemClock.elapsedRealtime())
-        if (!music.listenerAllowed) {
+        val moving = liveRide.gps &&
+            liveRide.speedAvailable &&
+            liveRide.speedMetersPerSecond >= (10f / 3.6f)
+        if (!music.listenerAllowed && screenFrame == null) {
             drawText(canvas, "YouTube", 160f, 32f, -657409, outlined = true)
             drawText(canvas, "Allow it in REAutoShare", 190f, 19f, -4932390)
             drawText(canvas, "on your phone", 214f, 19f, -4932390)
             return
         }
         val title = music.youtubeTitle
-        if (title.isNullOrBlank()) {
+        if (title.isNullOrBlank() && screenFrame == null) {
             drawText(canvas, "YouTube", 160f, 32f, -657409, outlined = true)
             drawText(canvas, "Play a video on your phone", 190f, 19f, -4932390)
             drawText(
@@ -1533,15 +1555,34 @@ class LiveDashPictureSource(context: Context) {
         )
         canvas.drawRoundRect(thumbnail, 12f, 12f, paint)
         paint.shader = null
-        val artwork = music.youtubeArtwork?.takeUnless { it.isRecycled }
-        if (artwork != null) {
-            drawYoutubeArtwork(canvas, artwork, thumbnail)
+        if (screenFrame != null && moving) {
+            paint.color = -16447987
+            canvas.drawRoundRect(thumbnail, 12f, 12f, paint)
+            drawText(canvas, "Locked while moving", 108f, 16f, -657409)
+        } else if (screenFrame != null) {
+            val source = if (screenFrame.width >= screenFrame.height) {
+                Rect(0, 0, screenFrame.width, screenFrame.height)
+            } else {
+                val cropHeight = (screenFrame.width / 1.7777778f)
+                    .toInt()
+                    .coerceIn(1, screenFrame.height)
+                val top = (screenFrame.statusBarFraction * screenFrame.height)
+                    .toInt()
+                    .coerceIn(0, screenFrame.height - cropHeight)
+                Rect(0, top, screenFrame.width, top + cropHeight)
+            }
+            canvas.drawBitmap(screenFrame.bitmap, source, thumbnail, paint)
+        } else {
+            val artwork = music.youtubeArtwork?.takeUnless { it.isRecycled }
+            if (artwork != null) {
+                drawYoutubeArtwork(canvas, artwork, thumbnail)
+            } else {
+                drawPlayMark(canvas, 263f, 102f, 26f, -657409)
+            }
         }
-        if (!music.youtubePlaying) {
+        if (screenFrame == null && !music.youtubePlaying) {
             paint.color = -1207630323
             canvas.drawRoundRect(thumbnail, 12f, 12f, paint)
-            drawPlayMark(canvas, 263f, 102f, 26f, -657409)
-        } else if (artwork == null) {
             drawPlayMark(canvas, 263f, 102f, 26f, -657409)
         }
 
@@ -1574,7 +1615,15 @@ class LiveDashPictureSource(context: Context) {
         }
         drawArrow(canvas, 113f, 102f, -1, -4932390)
         drawArrow(canvas, 413f, 102f, 1, -4932390)
-        drawText(canvas, title, progressY + 30f, 22f, -657409, outlined = true, maxWidth = 310f)
+        drawText(
+            canvas,
+            title ?: "YouTube screen shared",
+            progressY + 30f,
+            22f,
+            -657409,
+            outlined = true,
+            maxWidth = 310f,
+        )
         val subtitle = controlMessage ?: music.youtubeArtist
         if (!subtitle.isNullOrBlank()) {
             drawText(
@@ -1583,6 +1632,15 @@ class LiveDashPictureSource(context: Context) {
                 progressY + 53f,
                 16f,
                 if (controlMessage == null) -4932390 else -53179,
+                maxWidth = 300f,
+            )
+        } else if (screenFrame != null) {
+            drawText(
+                canvas,
+                if (moving) "Only shown while the bike is stopped" else "Your phone's screen is on its way",
+                progressY + 53f,
+                15f,
+                -4932390,
                 maxWidth = 300f,
             )
         }

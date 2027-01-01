@@ -54,6 +54,13 @@ data class DashProtocolSnapshot(
     val signedIn: Boolean = false,
 )
 
+data class DashPictureTransferSnapshot(
+    val packetsSent: Long = 0L,
+    val framesSent: Long = 0L,
+    val bytesSent: Long = 0L,
+    val framesPerSecond: Float = 0f,
+)
+
 /**
  * Implements the verified DashPorts/DashMessage/SignIn handshake boundary.
  * Each socket worker and picture callback is scoped to a protocol session.
@@ -75,6 +82,7 @@ class DashProtocolClient(context: Context) {
     private var pictureSocket: DatagramSocket? = null
     private var pictureStream: PictureStreamPacketizer? = null
     private var picturePace: DashPicturePace? = null
+    private var configuredPictureRate = DASH_PICTURES_PER_SECOND
     private var lagMeter: DashLagMeter? = null
     @Volatile
     private var closed = true
@@ -96,6 +104,10 @@ class DashProtocolClient(context: Context) {
     private var previouslyOpenedWifi: String? = null
     private var loggedDashPackets = 0
     private var loggedPictureSession: Long? = null
+    private var picturePacketsSent = 0L
+    private var pictureFramesSent = 0L
+    private var pictureBytesSent = 0L
+    private val pictureFrameTimes = ArrayDeque<Long>()
     private var stopReconnectUntilManual = false
     private var retryWifiName: String? = null
     private var reconnectAttempt = 0
@@ -108,6 +120,39 @@ class DashProtocolClient(context: Context) {
     var onDashButton: ((Int) -> Unit)? = null
 
     fun snapshot(): DashProtocolSnapshot = state
+
+    fun setPictureRate(framesPerSecond: Int) = synchronized(lock) {
+        require(framesPerSecond in 1..DASH_MAX_FRAME_RATE) {
+            "Unsupported dash frame rate: $framesPerSecond"
+        }
+        if (configuredPictureRate == framesPerSecond) return@synchronized
+        configuredPictureRate = framesPerSecond
+        if (!closed) picturePace?.setRate(framesPerSecond)
+    }
+
+    fun pictureTransferSnapshot(): DashPictureTransferSnapshot = synchronized(lock) {
+        val now = clock()
+        while (pictureFrameTimes.isNotEmpty() && now - pictureFrameTimes.first() > 3_000L) {
+            pictureFrameTimes.removeFirst()
+        }
+        val lastFrame = pictureFrameTimes.lastOrNull()
+        val framesPerSecond = if (
+            pictureFrameTimes.size < 2 ||
+            lastFrame == null ||
+            now - lastFrame > 1_250L
+        ) {
+            0f
+        } else {
+            (pictureFrameTimes.size - 1) * 1_000f /
+                (lastFrame - pictureFrameTimes.first()).coerceAtLeast(1L)
+        }
+        DashPictureTransferSnapshot(
+            packetsSent = picturePacketsSent,
+            framesSent = pictureFramesSent,
+            bytesSent = pictureBytesSent,
+            framesPerSecond = framesPerSecond,
+        )
+    }
 
     fun sessionId(): Long = synchronized(lock) { sessionId }
 
@@ -135,13 +180,14 @@ class DashProtocolClient(context: Context) {
         return try {
             loggedDashPackets = 0
             loggedPictureSession = null
+            resetPictureTransferStatsLocked()
             val talk = openLocal().also(openedSockets::add)
             val report = openLocal().also(openedSockets::add)
             val picture = openLocal().also(openedSockets::add)
             sockets = listOf(talk, report)
             pictureSocket = picture
             pictureStream = PictureStreamPacketizer()
-            picturePace = DashPicturePace(DASH_PICTURES_PER_SECOND)
+            picturePace = DashPicturePace(configuredPictureRate)
             lagMeter = DashLagMeter()
             state = DashProtocolSnapshot(
                 DashProtocolPhase.WAITING_FOR_DASH,
@@ -197,6 +243,7 @@ class DashProtocolClient(context: Context) {
         return try {
             loggedDashPackets = 0
             loggedPictureSession = null
+            resetPictureTransferStatsLocked()
             val address = networkInfo(network)
                 ?: throw IOException("The joined Wi-Fi has no usable IPv4 route")
             val talk = open(network, 2000).also(openedSockets::add)
@@ -206,7 +253,7 @@ class DashProtocolClient(context: Context) {
             sockets = listOf(talk, report)
             pictureSocket = picture
             pictureStream = PictureStreamPacketizer()
-            picturePace = DashPicturePace(DASH_PICTURES_PER_SECOND)
+            picturePace = DashPicturePace(configuredPictureRate)
             lagMeter = DashLagMeter()
             openedSockets.clear()
             state = DashProtocolSnapshot(
@@ -382,8 +429,17 @@ class DashProtocolClient(context: Context) {
                 }
                 packets.forEach {
                     socket.send(DatagramPacket(it, it.size, target, pictureDestinationPort))
+                    picturePacketsSent++
+                    pictureBytesSent += it.size
                 }
                 val now = clock()
+                pictureFramesSent++
+                pictureFrameTimes.addLast(now)
+                while (pictureFrameTimes.isNotEmpty() &&
+                    now - pictureFrameTimes.first() > 3_000L
+                ) {
+                    pictureFrameTimes.removeFirst()
+                }
                 lagMeter?.sent(frame.full, frame.drawnAtMillis, now)
                 picturePace?.sent(frame.full)
                 state = DashProtocolSnapshot(
@@ -960,6 +1016,13 @@ class DashProtocolClient(context: Context) {
                 android.content.pm.PackageManager.PERMISSION_GRANTED &&
                 manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
         }.getOrDefault(false)
+    }
+
+    private fun resetPictureTransferStatsLocked() {
+        picturePacketsSent = 0L
+        pictureFramesSent = 0L
+        pictureBytesSent = 0L
+        pictureFrameTimes.clear()
     }
 
     private fun clock(): Long = System.nanoTime() / 1_000_000L

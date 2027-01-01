@@ -21,6 +21,8 @@ data class LocalDashSimulatorSnapshot(
     val running: Boolean = false,
     val receivedPackets: Int = 0,
     val completedFrames: Int = 0,
+    val receivedBytes: Long = 0L,
+    val framesPerSecond: Float = 0f,
     val message: String? = null,
 )
 
@@ -39,8 +41,34 @@ class LocalDashSimulator : AutoCloseable {
     private var current = LocalDashSimulatorSnapshot()
     private var receivedPackets = 0
     private var completedFrames = 0
+    private var receivedBytes = 0L
+    private val completedFrameTimes = ArrayDeque<Long>()
 
-    fun snapshot(): LocalDashSimulatorSnapshot = current
+    fun snapshot(): LocalDashSimulatorSnapshot = synchronized(lock) {
+        val now = System.nanoTime() / 1_000_000L
+        while (completedFrameTimes.isNotEmpty() &&
+            now - completedFrameTimes.first() > 3_000L
+        ) {
+            completedFrameTimes.removeFirst()
+        }
+        val lastFrame = completedFrameTimes.lastOrNull()
+        val framesPerSecond = if (
+            completedFrameTimes.size < 2 ||
+            lastFrame == null ||
+            now - lastFrame > 1_250L
+        ) {
+            0f
+        } else {
+            (completedFrameTimes.size - 1) * 1_000f /
+                (lastFrame - completedFrameTimes.first()).coerceAtLeast(1L)
+        }
+        current.copy(
+            receivedPackets = receivedPackets,
+            completedFrames = completedFrames,
+            receivedBytes = receivedBytes,
+            framesPerSecond = framesPerSecond,
+        )
+    }
 
     @Throws(IOException::class, GeneralSecurityException::class)
     fun start() = synchronized(lock) {
@@ -68,6 +96,8 @@ class LocalDashSimulator : AutoCloseable {
         videoSocket = videoChannel
         receivedPackets = 0
         completedFrames = 0
+        receivedBytes = 0L
+        completedFrameTimes.clear()
         peer = null
         running = true
         current = LocalDashSimulatorSnapshot(running = true)
@@ -103,6 +133,10 @@ class LocalDashSimulator : AutoCloseable {
         controlSocket = null
         videoSocket?.close()
         videoSocket = null
+        receivedPackets = 0
+        completedFrames = 0
+        receivedBytes = 0L
+        completedFrameTimes.clear()
         current = LocalDashSimulatorSnapshot()
     }
 
@@ -192,12 +226,15 @@ class LocalDashSimulator : AutoCloseable {
                 }
                 synchronized(lock) {
                     receivedPackets++
+                    receivedBytes += packet.length
                     if (bytes[1].toInt() and RTP_MARKER_BIT != 0) {
                         completedFrames++
+                        completedFrameTimes.addLast(System.nanoTime() / 1_000_000L)
                         current = LocalDashSimulatorSnapshot(
                             running = true,
                             receivedPackets = receivedPackets,
                             completedFrames = completedFrames,
+                            receivedBytes = receivedBytes,
                             message = "Received and acknowledged a dash frame",
                         )
                         peer?.let { sender ->

@@ -7,6 +7,8 @@ import com.siva.reautoshare.platform.DashSpeedLook
 import com.siva.reautoshare.platform.DashSpeedSky
 import com.siva.reautoshare.platform.DashSpeedTop
 
+val DASH_FRAME_RATE_CHOICES: List<Int> = (1..30).toList() + listOf(40, 45, 60)
+
 /** Local subset of Settings whose defaults and labels are visible in the recovered UI. */
 class LocalSettingsStore(context: Context) {
     private val preferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -18,6 +20,13 @@ class LocalSettingsStore(context: Context) {
     fun recordWithDash(): Boolean = preferences.getBoolean(KEY_RECORD_WITH_DASH, true)
 
     fun autoConnect(): Boolean = preferences.getBoolean(KEY_AUTO_CONNECT, true)
+
+    fun dashEnabled(): Boolean = preferences.getBoolean(KEY_DASH_ENABLED, true)
+
+    fun dashFramesPerSecond(): Int {
+        val value = preferences.getInt(KEY_DASH_FRAME_RATE, DEFAULT_DASH_FRAME_RATE)
+        return value.takeIf { it in DASH_FRAME_RATE_CHOICES } ?: DEFAULT_DASH_FRAME_RATE
+    }
 
     fun rainEnabled(): Boolean = preferences.getBoolean(KEY_RAIN_ON, false)
 
@@ -74,6 +83,17 @@ class LocalSettingsStore(context: Context) {
         preferences.edit().putBoolean(KEY_AUTO_CONNECT, value).apply()
     }
 
+    fun setDashEnabled(value: Boolean) {
+        preferences.edit().putBoolean(KEY_DASH_ENABLED, value).apply()
+    }
+
+    fun setDashFramesPerSecond(value: Int) {
+        require(value in DASH_FRAME_RATE_CHOICES) {
+            "Unsupported dash frame rate: $value"
+        }
+        preferences.edit().putInt(KEY_DASH_FRAME_RATE, value).apply()
+    }
+
     fun setRainEnabled(value: Boolean) {
         preferences.edit().putBoolean(KEY_RAIN_ON, value).apply()
     }
@@ -114,6 +134,8 @@ class LocalSettingsStore(context: Context) {
         const val KEY_CALM_MOTION = "calm_motion"
         const val KEY_RECORD_WITH_DASH = "record_with_dash"
         const val KEY_AUTO_CONNECT = "auto_connect"
+        const val KEY_DASH_ENABLED = "dash_enabled"
+        const val KEY_DASH_FRAME_RATE = "dash_frame_rate"
         const val KEY_RAIN_ON = "rain_on"
         const val KEY_RAIN_WARN = "rain_warn_on_dash"
         const val KEY_BIKE = "bike_name"
@@ -129,6 +151,7 @@ class LocalSettingsStore(context: Context) {
         const val KEY_SPEED_DARK_AT_NIGHT = "speed_dark_at_night"
         const val KEY_STOP_AFTER = "stop_after_minutes"
         const val DEFAULT_STOP_AFTER = 10
+        const val DEFAULT_DASH_FRAME_RATE = 4
         val STOP_AFTER_CHOICES = setOf(10, 30, 60, 120)
     }
 }

@@ -5,14 +5,21 @@ import kotlin.math.max
 import kotlin.math.roundToLong
 
 const val DASH_PICTURES_PER_SECOND = 4
+const val DASH_MAX_FRAME_RATE = 60
 const val DASH_PICTURE_INTERVAL_MILLIS = 1_000L / DASH_PICTURES_PER_SECOND
 
-class DashPicturePace(private val most: Int = DASH_PICTURES_PER_SECOND) {
+class DashPicturePace(private var most: Int = DASH_PICTURES_PER_SECOND) {
     private val drawn = ArrayDeque<Long>()
     private var firstDrawn: Long? = null
     private var lastPartReport: Long? = null
     private var keptUp: Float? = null
     private var partsSinceReport = 0
+
+    @Synchronized
+    fun setRate(framesPerSecond: Int) {
+        require(framesPerSecond in 1..60)
+        most = framesPerSecond
+    }
 
     @Synchronized
     fun drew(now: Long) {

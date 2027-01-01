@@ -17,6 +17,8 @@ import android.service.notification.StatusBarNotification;
 import android.util.Log;
 import android.view.KeyEvent;
 
+import com.siva.reautoshare.data.LocalSettingsStore;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -42,6 +44,7 @@ public final class MusicListener extends NotificationListenerService {
     private static volatile MediaController youtubeController;
     private static volatile Bitmap currentArtwork;
     private static volatile Bitmap currentYoutubeArtwork;
+    private static volatile MusicListener listenerInstance;
     private MediaSessionManager manager;
     private MediaSessionManager.OnActiveSessionsChangedListener sessions;
     private final List<MediaController> observed = new ArrayList<>();
@@ -65,7 +68,22 @@ public final class MusicListener extends NotificationListenerService {
     };
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        listenerInstance = this;
+    }
+
+    @Override
     public void onListenerConnected() {
+        beginTracking();
+    }
+
+    private void beginTracking() {
+        if (!dashEnabled()) {
+            suspendTracking(true);
+            return;
+        }
+        if (manager != null && sessions != null) return;
         manager = getSystemService(MediaSessionManager.class);
         if (manager == null) return;
         sessions = controllers -> update(controllers == null ? Collections.emptyList() : controllers);
@@ -82,6 +100,10 @@ public final class MusicListener extends NotificationListenerService {
 
     @Override
     public void onListenerDisconnected() {
+        suspendTracking(false);
+    }
+
+    private synchronized void suspendTracking(boolean allowed) {
         if (manager != null && sessions != null) {
             try {
                 manager.removeOnActiveSessionsChangedListener(sessions);
@@ -89,15 +111,19 @@ public final class MusicListener extends NotificationListenerService {
                 Log.w("MusicListener", "Media-session listener removal was refused", exception);
             }
         }
-        clear(false);
-        activeController = null;
+        for (MediaController controller : observed) {
+            controller.unregisterCallback(callback);
+        }
+        observed.clear();
+        clear(allowed);
         manager = null;
         sessions = null;
     }
 
     @Override
     public void onDestroy() {
-        onListenerDisconnected();
+        suspendTracking(false);
+        if (listenerInstance == this) listenerInstance = null;
         super.onDestroy();
     }
 
@@ -112,6 +138,10 @@ public final class MusicListener extends NotificationListenerService {
     }
 
     private void refresh() {
+        if (!dashEnabled()) {
+            suspendTracking(true);
+            return;
+        }
         MediaSessionManager current = manager;
         if (current == null) return;
         try {
@@ -122,6 +152,10 @@ public final class MusicListener extends NotificationListenerService {
     }
 
     private void update(List<MediaController> controllers) {
+        if (!dashEnabled()) {
+            suspendTracking(true);
+            return;
+        }
         for (MediaController controller : observed) {
             controller.unregisterCallback(callback);
         }
@@ -246,6 +280,7 @@ public final class MusicListener extends NotificationListenerService {
     }
 
     public static boolean sendKey(Context context, int key) {
+        if (!dashEnabled(context)) return false;
         MediaController controller = activeController;
         if (controller != null) {
             MediaController.TransportControls controls = controller.getTransportControls();
@@ -300,6 +335,8 @@ public final class MusicListener extends NotificationListenerService {
     }
 
     public static boolean sendVideo(int key) {
+        MusicListener listener = listenerInstance;
+        if (listener == null || !listener.dashEnabled()) return false;
         MediaController controller = youtubeController;
         if (controller == null) return false;
         MediaController.TransportControls controls = controller.getTransportControls();
@@ -391,6 +428,7 @@ public final class MusicListener extends NotificationListenerService {
     }
 
     public static boolean adjustVolume(Context context, int steps) {
+        if (!dashEnabled(context)) return false;
         AudioManager audio = context.getSystemService(AudioManager.class);
         if (audio == null || audio.isVolumeFixed() || steps == 0) return false;
         int direction = steps > 0 ? 1 : -1;
@@ -455,12 +493,40 @@ public final class MusicListener extends NotificationListenerService {
         }
     }
 
+    private boolean dashEnabled() {
+        return dashEnabled(this);
+    }
+
+    private static boolean dashEnabled(Context context) {
+        return new LocalSettingsStore(context).dashEnabled();
+    }
+
+    public static void pauseIfDashDisabled(Context context) {
+        if (dashEnabled(context)) return;
+        MusicListener listener = listenerInstance;
+        if (listener != null) listener.suspendTracking(true);
+        else clearState(context, true);
+    }
+
+    public static void resumeIfDashEnabled(Context context) {
+        if (!dashEnabled(context)) return;
+        MusicListener listener = listenerInstance;
+        if (listener != null) listener.beginTracking();
+    }
+
     private void clear(boolean allowed) {
+        clearState(this, allowed);
+    }
+
+    private static void clearState(Context context, boolean allowed) {
         activeController = null;
         youtubeController = null;
         currentArtwork = null;
         currentYoutubeArtwork = null;
-        SharedPreferences.Editor editor = getSharedPreferences("music_state", MODE_PRIVATE).edit()
+        SharedPreferences.Editor editor = context.getSharedPreferences(
+                "music_state",
+                Context.MODE_PRIVATE
+        ).edit()
                 .putBoolean(LiveDashState.KEY_ALLOWED, allowed)
                 .putBoolean(LiveDashState.KEY_PLAYING, false)
                 .remove(LiveDashState.KEY_APP)

@@ -23,7 +23,7 @@ adb shell am start -n com.siva.reautoshare/.MainActivity
 The build used for this reconstruction was:
 
 ```text
-./gradlew --no-daemon test assembleDebug
+./gradlew --no-daemon testDebugUnitTest assembleDebug
 BUILD SUCCESSFUL
 ```
 
@@ -36,10 +36,16 @@ rewrite it for another SDK location.
 The app opens on **Preview** and has a second **Destination** tab. The Preview
 screen always shows the dash connection status. While no dash is connected it
 automatically starts a local loopback dash session and streams encoded frames
-at the dash frame rate; controller buttons use that protocol too. The preview
-shows received frame/packet counts and is hidden once the real dash connects.
-The outgoing Canvas scene is not decoded from RTP/H.264. Choose **Destination**
-to select a route; the app returns
+at the dash frame rate; controller buttons use that protocol too. The live
+preview remains visible when connected and uses the same scene source as the
+bike dash. Its controls update that source, so the resulting frames are sent to
+the bike. The transfer panel shows measured frame rate and data transferred,
+whether using the local preview or a connected bike. **Settings → Dash frame
+rate** selects 1–30, 40, 45,
+or 60 FPS (default 4); the choice is saved and applied to the preview and bike
+stream. Higher rates can increase phone, network, and dash workload. The
+outgoing Canvas scene is not decoded from RTP/H.264.
+Choose **Destination** to select a route; the app returns
 to **Preview** when the route is ready. The menu opens with Music selected,
 with Maps on the left and YouTube on the right, and animates focus changes.
 Opening Maps before choosing a destination prompts you to set one on the phone;
@@ -68,6 +74,28 @@ settings. Android force-stop and device shutdown stop the service, and
 process-death recovery of the selected route is not implemented. Continuous GPS
 and Wi-Fi use battery.
 
+## YouTube screen sharing
+
+On Preview, choose **Share screen and open YouTube** and approve Android's
+screen-capture prompt. The dash foreground service then captures the phone
+screen with `MediaProjection`; the YouTube view uses the captured picture when
+available and falls back to media metadata/artwork otherwise. Portrait screens
+are cropped to the top 16:9 video area, matching the original app's layout.
+Stop sharing from Preview or the ongoing notification. The video is hidden
+when GPS speed reaches 10 km/h; the app pauses YouTube and returns to the dash
+menu after three seconds, then reopens YouTube after remaining below walking
+pace for three seconds.
+
+When Android's Usage Access is enabled for REAutoShare, screen sharing stops
+three seconds after leaving YouTube. Without Usage Access, stop sharing
+manually before opening another app. Screen capture requires the user's
+system-level consent each time, and playback with the phone screen off still
+depends on YouTube's own Premium/Picture-in-Picture behavior. On-device testing
+confirmed the Android projection session and YouTube playback, but the dash
+renderer remained on metadata fallback and the app did not log receipt of a
+captured frame. The capture-to-renderer path is not verified and appears
+incomplete; delivery to a physical motorcycle dash was not tested.
+
 ## Evidence and scope
 
 The supplied APK set now includes `base.apk` plus three configuration splits:
@@ -82,9 +110,11 @@ dark-window styling, launcher activity, GPX/text/deep-link intent contracts,
 and a manifest-compatible ride service. The root navigation is implemented
 with Jetpack Compose in `app/src/main/java/com/siva/reautoshare/`, based on
 the recovered Compose root and screen names. Account, map, Bluetooth, media
-projection, notification listener, accessibility, network, and motorcycle
+projection delivery, notification listener, accessibility, network, and motorcycle
 telemetry behavior require runtime/backend and hardware validation and are
-explicitly not claimed here.
+explicitly not claimed here. The consented MediaProjection service starts, but
+captured-frame delivery to the renderer and to a physical dash remains
+unverified.
 
 Rider and motorcycle fields and paper images are stored locally using the
 recovered Android Keystore AES/GCM profile format. Paper expiry and

@@ -16,6 +16,33 @@
 - `ANDROID-RECONSTRUCTION.txt` reports 212 failed method reconstructions and
   167 diagnostics. `jadx-report.json` reports zero inconsistent methods.
 
+## YouTube screen sharing
+
+- Added `platform/ScreenMirror.kt`, which obtains `MediaProjection` only from
+  Android's user-approved result, downscales the captured display, and exposes
+  the latest frame to the dash renderer.
+- The Preview action **Share screen and open YouTube** starts the
+  `DashKeepAliveService` with the `mediaProjection` foreground-service type,
+  selects the YouTube dash view, and opens YouTube. A stop action is available
+  both in Preview and in the service notification.
+- `LiveDashPictureSource` renders the captured image instead of the media
+  thumbnail while sharing. Portrait captures are cropped to the top 16:9 area,
+  following the original `ScreenFit.video` behavior; metadata/artwork remains
+  the fallback when no frame is available.
+- The original speed lock is represented: at GPS speed of 10 km/h or more the
+  video is paused, hidden, and the dash returns to its menu after three
+  seconds. It returns to YouTube after remaining below walking pace for three
+  seconds. With Android Usage Access granted, sharing stops three seconds
+  after leaving YouTube; without it, the user must stop sharing manually.
+- Android's system consent is required each time, and screen-off playback
+  remains subject to YouTube Premium/Picture-in-Picture. On a connected phone,
+  I approved single-app capture for YouTube, opened and played a public test
+  video, and confirmed Android's projection and foreground notification stayed
+  active. The dash renderer still showed metadata fallback, and the diagnostic
+  log never reported its first captured frame. Therefore the app-to-renderer
+  capture path is not verified and appears incomplete; no physical bike was
+  connected. The debug build and unit tests pass.
+
 ## Completed
 
 - Created a standalone Gradle Android application under `Reversed`.
@@ -342,15 +369,17 @@ if output stalls after starting.
   debug build and unit tests pass. On the connected Motorola Edge 50 Pro, the
   preview reached full-picture confirmation and displayed the new Devices
   selection in a screenshot captured 100 ms after a simulated Left press; the
-  app remained in the foreground. The preview now shares the same 4 fps target
-  and 250 ms redraw interval as the outgoing picture encoder. This aligns its
-  update cadence with the dash stream; it does not validate real-bike behavior.
+  app remained in the foreground. The default preview and outgoing encoder
+  rate is 4 fps; Settings now supports 1-30, 40, 45, and 60 fps. This change
+  applies the selected rate to both local and bike streaming, but it does not
+  validate real-bike behavior at higher rates.
 
 ## Active live dashboard path
 
-- **Implemented:** outgoing H.264 pictures use a shared 4-frames-per-second
-  target (about 250 ms per frame), with protocol pacing unchanged. The local
-  preview redraws on that same interval.
+- **Implemented:** outgoing H.264 pictures and the local preview use the
+  configurable frame-rate target (default 4 fps; choices 1-30, 40, 45, and 60).
+  Protocol pacing updates with the selection; real-bike behavior at each rate
+  has not been tested.
 - **Direct current-project trace:** `MainActivity.kt` calls
   `setContent { ReAutoShareApp(...) }`; the active dashboard is the private
   Compose `DashScreen` inside `ReAutoShareApp.kt`. `DashboardView.java` is not

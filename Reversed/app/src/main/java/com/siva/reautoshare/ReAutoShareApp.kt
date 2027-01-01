@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Explore
@@ -109,6 +111,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.core.content.FileProvider
 import com.siva.reautoshare.data.LocalSettingsStore
+import com.siva.reautoshare.data.DASH_FRAME_RATE_CHOICES
 import com.siva.reautoshare.data.DestinationHistoryStore
 import com.siva.reautoshare.data.RiderProfileStore
 import com.siva.reautoshare.platform.BluetoothWatcher
@@ -119,7 +122,8 @@ import com.siva.reautoshare.platform.DashSessionRuntimeHolder
 import com.siva.reautoshare.platform.DashProtocolClient
 import com.siva.reautoshare.platform.DashProtocolPhase
 import com.siva.reautoshare.platform.DashProtocolSnapshot
-import com.siva.reautoshare.platform.DASH_PICTURE_INTERVAL_MILLIS
+import com.siva.reautoshare.platform.DashPictureTransferSnapshot
+import com.siva.reautoshare.platform.DASH_MAX_FRAME_RATE
 import com.siva.reautoshare.platform.DashSpeedDesign
 import com.siva.reautoshare.platform.DashSpeedColour
 import com.siva.reautoshare.platform.DashSpeedLook
@@ -127,7 +131,6 @@ import com.siva.reautoshare.platform.DashSpeedRead
 import com.siva.reautoshare.platform.DashSpeedSky
 import com.siva.reautoshare.platform.DashSpeedTop
 import com.siva.reautoshare.platform.DashPictureEncoder
-import com.siva.reautoshare.platform.DASH_PICTURES_PER_SECOND
 import com.siva.reautoshare.platform.DashRideSnapshotPolicy
 import com.siva.reautoshare.platform.LiveDashGpsSource
 import com.siva.reautoshare.platform.LiveDashGpsSnapshot
@@ -344,6 +347,30 @@ fun ReAutoShareApp(
             else "Allow notifications to receive paper reminders",
         )
     }
+    val screenShareConsent = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val consent = result.data
+        if (result.resultCode != Activity.RESULT_OK || consent == null) {
+            onMessage("Screen sharing wasn't allowed")
+        } else if (!DashKeepAliveService.startScreenShare(
+                context,
+                result.resultCode,
+                consent,
+            )
+        ) {
+            onMessage("Android couldn't start screen sharing")
+        } else {
+            try {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com")),
+                )
+            } catch (exception: ActivityNotFoundException) {
+                Log.e("ReAutoShareApp", "No app can open YouTube", exception)
+                onMessage("No app could open YouTube")
+            }
+        }
+    }
     val pickGpx = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -381,6 +408,16 @@ fun ReAutoShareApp(
                     plannedNavigation = plannedNavigation,
                     liveDashGps = liveDashGps,
                     currentGps = currentGps,
+                    onStartYoutubeShare = {
+                        if (!sessionRuntime.settingsStore.dashEnabled()) {
+                            onMessage("Turn on Your dash before sharing YouTube")
+                        } else {
+                            val manager = context.getSystemService(
+                                MediaProjectionManager::class.java,
+                            )
+                            screenShareConsent.launch(manager.createScreenCaptureIntent())
+                        }
+                    },
                     onStopNavigation = {
                         plannedNavigation = null
                         onMessage("Route guidance stopped")
@@ -516,6 +553,7 @@ private fun MainNavigation(
     plannedNavigation: PlannedNavigation?,
     liveDashGps: LiveDashGpsSource,
     currentGps: LiveDashGpsSnapshot,
+    onStartYoutubeShare: () -> Unit,
     onStopNavigation: () -> Unit,
     onMessage: (String) -> Unit,
     onSaveProfile: (RiderProfile) -> Unit,
@@ -595,6 +633,19 @@ private fun MainNavigation(
     val dashInputController = sessionRuntime.dashInputController
     val dashPictureSource = sessionRuntime.dashPictureSource
     val dashInputScope = rememberCoroutineScope()
+    var screenSharing by remember {
+        mutableStateOf(sessionRuntime.screenMirror.isActive)
+    }
+    var screenShareError by remember {
+        mutableStateOf(sessionRuntime.screenMirror.errorMessage)
+    }
+    LaunchedEffect(sessionRuntime.screenMirror) {
+        while (isActive) {
+            screenSharing = sessionRuntime.screenMirror.isActive
+            screenShareError = sessionRuntime.screenMirror.errorMessage
+            delay(500L)
+        }
+    }
     dashProtocol.onDashButton = { code ->
         dashInputController.hear(code)
         val input = dashInputController.snapshot()
@@ -612,10 +663,15 @@ private fun MainNavigation(
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
     val settingsStore = sessionRuntime.settingsStore
+    var dashEnabled by rememberSaveable { mutableStateOf(settingsStore.dashEnabled()) }
+    var dashFrameRate by rememberSaveable {
+        mutableIntStateOf(settingsStore.dashFramesPerSecond())
+    }
+    val currentDashFrameRate by rememberUpdatedState(dashFrameRate)
     val weatherRepository = remember { OpenMeteoWeatherRepository() }
     val dashRidePolicy = remember { DashRidePolicy() }
     val deviceNotice = remember { DeviceNoticeNotifier(context) }
-    bikeConnectionController.autoReconnect = settingsStore.autoConnect()
+    bikeConnectionController.autoReconnect = settingsStore.autoConnect() && dashEnabled
     var activeRide by rememberSaveable { mutableStateOf(rideRecorder.isActive()) }
     var liveRide by remember { mutableStateOf(rideRecorder.snapshot()) }
     val selectedRouteWay = plannedNavigation?.way
@@ -628,6 +684,9 @@ private fun MainNavigation(
     var dashProtocolState by remember { mutableStateOf(dashProtocol.snapshot()) }
     var dashServiceOwned by remember { mutableStateOf(DashKeepAliveService.isRunning) }
     var localDashState by remember { mutableStateOf(localDashSimulator.snapshot()) }
+    var bikePictureTransfer by remember {
+        mutableStateOf(dashProtocol.pictureTransferSnapshot())
+    }
     var localPreviewProtocolState by remember {
         mutableStateOf(localPreviewProtocol.snapshot())
     }
@@ -636,6 +695,7 @@ private fun MainNavigation(
     var dashProtocolSession by remember { mutableStateOf(dashProtocol.sessionId()) }
     var dashProtocolWasLive by remember { mutableStateOf(false) }
     val currentDashServiceOwned by rememberUpdatedState(dashServiceOwned)
+    val currentDashEnabled by rememberUpdatedState(dashEnabled)
     var nearbyBikes by remember { mutableStateOf(emptyList<NearbyBikeWifi>()) }
     var music by remember { mutableStateOf(liveDashState.music()) }
     var weatherStatus by remember { mutableStateOf(DashWeatherSnapshot()) }
@@ -664,6 +724,48 @@ private fun MainNavigation(
                 deviceSnapshots = deviceRepository.snapshots()
                 openDeviceApp(context, component, onMessage)
             }
+        }
+    }
+    val stopDash: () -> Unit = {
+        settingsStore.setDashEnabled(false)
+        dashEnabled = false
+        MusicListener.pauseIfDashDisabled(context)
+        bikeConnectionController.autoReconnect = false
+        DashKeepAliveService.stop(context)
+        dashServiceOwned = false
+        dashProtocol.stop()
+        dashProtocol.resetReconnectHistory()
+        localPreviewProtocol.stop()
+        localDashSimulator.stop()
+        localDashState = localDashSimulator.snapshot()
+        localPreviewProtocolState = localPreviewProtocol.snapshot()
+        localPreviewProtocolSession = localPreviewProtocol.sessionId()
+        localPreviewAttempted = false
+        bikeConnectionController.disconnect()
+        bikeConnection = bikeConnectionController.snapshot()
+        dashConnection = liveDashState.connection()
+        dashProtocolState = dashProtocol.snapshot()
+        dashProtocolSession = dashProtocol.sessionId()
+        dashProtocolWasLive = false
+    }
+    val startDash: () -> Unit = {
+        settingsStore.setDashEnabled(true)
+        dashEnabled = true
+        MusicListener.resumeIfDashEnabled(context)
+        bikeConnectionController.autoReconnect = settingsStore.autoConnect()
+        localPreviewAttempted = false
+        if (bikeConnectionController.hasSavedConnection()) {
+            if (!notificationsAllowed) onRequestDashNotificationPermission()
+            val connectionRequested = bikeConnectionController.reconnectSaved()
+            bikeConnection = bikeConnectionController.snapshot()
+            if (connectionRequested) {
+                dashServiceOwned = DashKeepAliveService.start(context)
+                if (!dashServiceOwned) {
+                    onMessage("Android couldn't start the background dash service")
+                }
+            }
+        } else {
+            tab = 2
         }
     }
     val startRide: () -> Unit = {
@@ -707,6 +809,8 @@ private fun MainNavigation(
         routeProgress = null
         var weatherJob: Job? = null
         while (isActive) {
+            dashProtocol.setPictureRate(currentDashFrameRate)
+            localPreviewProtocol.setPictureRate(currentDashFrameRate)
             val recordedRide = rideRecorder.snapshot()
             val dashGps = liveDashGps.snapshot()
             groupRideController.updateGps(dashGps)
@@ -781,7 +885,7 @@ private fun MainNavigation(
             dashConnection = liveDashState.connection()
             bikeConnection = bikeConnectionController.snapshot()
             val network = bikeConnectionController.currentNetwork()
-            val previewEligible = !dashProtocol.snapshot().signedIn
+            val previewEligible = currentDashEnabled && !dashProtocol.snapshot().signedIn
             if (!previewEligible) localPreviewAttempted = false
             if (previewEligible && !localDashSimulator.snapshot().running &&
                 !localPreviewAttempted
@@ -814,7 +918,9 @@ private fun MainNavigation(
             localDashState = localDashSimulator.snapshot()
             localPreviewProtocolState = localPreviewProtocol.snapshot()
             localPreviewProtocolSession = localPreviewProtocol.sessionId()
-            if (!dashServiceOwned && !DashKeepAliveService.isRunning) {
+            if (!currentDashEnabled) {
+                dashProtocol.stop()
+            } else if (!dashServiceOwned && !DashKeepAliveService.isRunning) {
                 if (network != null &&
                     bikeConnection.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED
                 ) {
@@ -835,6 +941,7 @@ private fun MainNavigation(
             }
             dashProtocolState = dashProtocol.snapshot()
             localDashState = localDashSimulator.snapshot()
+            bikePictureTransfer = dashProtocol.pictureTransferSnapshot()
             if (dashProtocol.shouldStopBikeReconnect()) {
                 bikeConnectionController.stopAutomaticReconnectAfterDashFailure()
             }
@@ -996,7 +1103,7 @@ private fun MainNavigation(
         if (pictureFlowActive) {
             val encoder = runCatching {
                 DashPictureEncoder(
-                    picturesPerSecond = DASH_PICTURES_PER_SECOND,
+                    picturesPerSecond = DASH_MAX_FRAME_RATE,
                     source = dashPictureSource::draw,
                     onEncoded = { frame ->
                         dashProtocol.sendPicture(frame, dashProtocolSession)
@@ -1025,7 +1132,7 @@ private fun MainNavigation(
                             encoder.draw()
                             dashProtocol.markPictureDrawn(now, dashProtocolSession)
                         }
-                        delay(DASH_PICTURE_INTERVAL_MILLIS)
+                        delay(1_000L / currentDashFrameRate)
                     }
                 } catch (_: IllegalStateException) {
                     val message = "The dash picture encoder stopped"
@@ -1052,7 +1159,7 @@ private fun MainNavigation(
         if (localPreviewPictureFlowActive) {
             val encoder = runCatching {
                 DashPictureEncoder(
-                    picturesPerSecond = DASH_PICTURES_PER_SECOND,
+                    picturesPerSecond = DASH_MAX_FRAME_RATE,
                     source = dashPictureSource::draw,
                     onEncoded = { frame ->
                         localPreviewProtocol.sendPicture(frame, localPreviewProtocolSession)
@@ -1081,7 +1188,7 @@ private fun MainNavigation(
                             encoder.draw()
                             localPreviewProtocol.markPictureDrawn(now, localPreviewProtocolSession)
                         }
-                        delay(DASH_PICTURE_INTERVAL_MILLIS)
+                        delay(1_000L / currentDashFrameRate)
                     }
                 } catch (_: IllegalStateException) {
                     val message = "The local preview picture encoder stopped"
@@ -1095,7 +1202,9 @@ private fun MainNavigation(
         }
     }
     LaunchedEffect(bikeConnectionController) {
-        if (settingsStore.autoConnect() && bikeConnectionController.hasSavedConnection()) {
+        if (dashEnabled && settingsStore.autoConnect() &&
+            bikeConnectionController.hasSavedConnection()
+        ) {
             dashServiceOwned = DashKeepAliveService.start(context)
             if (!dashServiceOwned) {
                 onMessage("Android couldn't start the background dash service")
@@ -1269,11 +1378,25 @@ private fun MainNavigation(
                     connection = dashConnection,
                     bikeConnection = bikeConnection,
                     protocol = dashProtocolState,
+                    dashEnabled = dashEnabled,
                     localSimulator = localDashState,
+                    frameRate = dashFrameRate,
                     previewProtocol = localPreviewProtocolState,
                     previewSource = dashPictureSource,
-                    onSimulatorButton = localDashSimulator::sendButton,
-                    onOpenSettings = { tab = 2 },
+                    onPreviewButton = { code ->
+                        if (dashConnection.protocolReady || dashProtocol.snapshot().signedIn) {
+                            dashInputController.hear(code)
+                            dashPictureSource.updateDisplay(dashInputController.snapshot())
+                        } else {
+                            localDashSimulator.sendButton(code)
+                        }
+                    },
+                    onToggleDash = { if (dashEnabled) stopDash() else startDash() },
+                    bikePictureTransfer = bikePictureTransfer,
+                    screenSharing = screenSharing,
+                    screenShareError = screenShareError,
+                    onStartYoutubeShare = onStartYoutubeShare,
+                    onStopYoutubeShare = { DashKeepAliveService.stopScreenShare(context) },
                 )
                 2 -> if (selectedDevice == null) {
                     DevicesScreen(
@@ -1466,6 +1589,11 @@ private fun MainNavigation(
                     )
                     else -> SettingsScreen(
                         settingsStore = settingsStore,
+                        frameRate = dashFrameRate,
+                        onFrameRateChange = { frameRate ->
+                            settingsStore.setDashFramesPerSecond(frameRate)
+                            dashFrameRate = frameRate
+                        },
                         onMessage = onMessage,
                         bikeConnection = bikeConnection,
                         dashConnected = dashConnection.protocolReady || dashProtocolState.signedIn,
@@ -1477,6 +1605,10 @@ private fun MainNavigation(
                             nearbyBikes = bikeConnectionController.scan { nearbyBikes = it }
                         },
                         onConnectBike = { bike ->
+                            settingsStore.setDashEnabled(true)
+                            dashEnabled = true
+                            MusicListener.resumeIfDashEnabled(context)
+                            bikeConnectionController.autoReconnect = settingsStore.autoConnect()
                             if (!notificationsAllowed) onRequestDashNotificationPermission()
                             dashProtocol.stop()
                             dashProtocol.resetReconnectHistory()
@@ -1497,20 +1629,7 @@ private fun MainNavigation(
                             bikeConnection = bikeConnectionController.snapshot()
                             connectionRequested
                         },
-                        onDisconnectBike = {
-                            DashKeepAliveService.stop(context)
-                            dashServiceOwned = false
-                            dashProtocol.stop()
-                            localPreviewProtocol.stop()
-                            localDashSimulator.stop()
-                            localDashState = localDashSimulator.snapshot()
-                            dashProtocol.resetReconnectHistory()
-                            bikeConnectionController.disconnect()
-                            bikeConnection = bikeConnectionController.snapshot()
-                            dashProtocolState = dashProtocol.snapshot()
-                            dashProtocolSession = dashProtocol.sessionId()
-                            dashProtocolWasLive = false
-                        },
+                        onDisconnectBike = stopDash,
                         onOpenProfile = { profileOpen = true },
                         onOpenSafety = { safetyOpen = true },
                     )
@@ -2664,6 +2783,7 @@ private fun RoutePreview(points: List<GpxRoute.Point>) {
 
 @Composable
 private fun DashConnectionStatusIcon(
+    enabled: Boolean,
     connection: DashConnectionSnapshot,
     bikeConnection: BikeConnectionSnapshot,
     protocol: DashProtocolSnapshot,
@@ -2699,6 +2819,11 @@ private fun DashConnectionStatusIcon(
         (protocol.phase == DashProtocolPhase.DISCONNECTED &&
             (protocol.message != null || connection.wifiName != null))
     when {
+                !enabled -> Icon(
+                    Icons.Filled.PowerSettingsNew,
+                    contentDescription = "Dash is off",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
         connected -> Icon(
             Icons.Filled.CheckCircle,
             contentDescription = "Connected",
@@ -2726,14 +2851,23 @@ private fun DashScreen(
     connection: DashConnectionSnapshot,
     bikeConnection: BikeConnectionSnapshot,
     protocol: DashProtocolSnapshot,
+    dashEnabled: Boolean,
     localSimulator: LocalDashSimulatorSnapshot,
+    frameRate: Int,
     previewProtocol: DashProtocolSnapshot,
     previewSource: LiveDashPictureSource,
-    onSimulatorButton: (Int) -> Unit,
-    onOpenSettings: () -> Unit,
+    onPreviewButton: (Int) -> Unit,
+    onToggleDash: () -> Unit,
+    bikePictureTransfer: DashPictureTransferSnapshot,
+    screenSharing: Boolean,
+    screenShareError: String?,
+    onStartYoutubeShare: () -> Unit,
+    onStopYoutubeShare: () -> Unit,
 ) {
-    val connectionText = when {
-        localSimulator.running ->
+    val connectionText = if (!dashEnabled) {
+        "Off · tap to enable"
+    } else when {
+        localSimulator.running && !protocol.signedIn ->
             if (previewProtocol.signedIn) "Not connected · preview stream active"
             else "Not connected · starting preview stream"
         protocol.phase == DashProtocolPhase.WAITING_FOR_DASH ->
@@ -2790,15 +2924,23 @@ private fun DashScreen(
             "The Wi-Fi name has to match exactly, including capital letters. Pick the bike again from the list."
         else -> null
     }
-    val dashConnected = connection.protocolReady || protocol.signedIn
-    val previewAnimationFrame = remember(localSimulator.running) { mutableIntStateOf(0) }
-    LaunchedEffect(localSimulator.running) {
-        if (localSimulator.running) {
-            while (isActive) {
-                delay(DASH_PICTURE_INTERVAL_MILLIS)
-                previewAnimationFrame.intValue++
-            }
+    val dashConnected = dashEnabled && (connection.protocolReady || protocol.signedIn)
+    val previewAnimationFrame = remember { mutableIntStateOf(0) }
+    LaunchedEffect(frameRate) {
+        while (isActive) {
+            delay(1_000L / frameRate)
+            previewAnimationFrame.intValue++
         }
+    }
+    val streamBytes = if (dashConnected) {
+        bikePictureTransfer.bytesSent
+    } else {
+        localSimulator.receivedBytes
+    }
+    val streamFps = if (dashConnected) {
+        bikePictureTransfer.framesPerSecond
+    } else {
+        localSimulator.framesPerSecond
     }
     ScreenList {
         ActionCard(
@@ -2806,72 +2948,152 @@ private fun DashScreen(
             subtitle = connectionText,
             trailing = {
                 DashConnectionStatusIcon(
+                    enabled = dashEnabled,
                     connection = connection,
                     bikeConnection = bikeConnection,
                     protocol = protocol,
                 )
             },
-            onClick = onOpenSettings,
+            onClick = onToggleDash,
         )
-        if (!dashConnected) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("Dash preview", style = MaterialTheme.typography.titleMedium)
-                    if (localSimulator.running) {
-                            Canvas(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(526f / 300f)
-                                    .drawWithContent {
-                                        previewAnimationFrame.intValue
-                                        drawContent()
-                                    },
-                            ) {
-                                val canvas = drawContext.canvas.nativeCanvas
-                                val saved = canvas.save()
-                                canvas.scale(size.width / 526f, size.height / 300f)
-                                previewSource.draw(canvas)
-                                canvas.restoreToCount(saved)
-                            }
-                            Text(
-                                "${localSimulator.completedFrames} frames · " +
-                                    "${localSimulator.receivedPackets} RTP packets received",
-                                color = Color(0xFF9CA4B7),
-                            )
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                listOf(
-                                    Triple(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Left", 10),
-                                    Triple(Icons.Filled.CheckCircle, "Select", 24),
-                                    Triple(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Right", 9),
-                                    Triple(Icons.AutoMirrored.Filled.ArrowBack, "Back", 21),
-                                ).forEach { (icon, label, code) ->
-                                        OutlinedButton(
-                                            onClick = { onSimulatorButton(code) },
-                                            enabled = previewProtocol.signedIn,
-                                            modifier = Modifier.weight(1f).height(52.dp),
-                                        ) {
-                                            Icon(icon, contentDescription = label)
-                                        }
-                                }
-                            }
-                    } else {
-                            Text(
-                                localSimulator.message
-                                    ?: "Preview stream starts when the bike is disconnected.",
-                                color = Color(0xFF9CA4B7),
-                            )
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("YouTube screen sharing", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    when {
+                        screenSharing ->
+                            "Your phone screen is being sent to the dash. Without Usage Access, stop sharing before leaving YouTube."
+                        screenShareError != null -> screenShareError
+                        !dashEnabled -> "Turn on Your dash before sharing a YouTube video."
+                        else ->
+                            "Android will ask before sharing. Keep the phone upright with the video at the top, or use full screen. Without Usage Access, stop sharing before switching apps."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (screenSharing) {
+                    OutlinedButton(
+                        onClick = onStopYoutubeShare,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Stop sharing")
                     }
-                    Text(
-                            "Preview follows the dash picture stream.",
-                        color = Color(0xFF9CA4B7),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                } else {
+                    Button(
+                        onClick = onStartYoutubeShare,
+                        enabled = dashEnabled,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Share screen and open YouTube")
+                    }
+                }
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Live preview", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            when {
+                                !dashEnabled -> "The dash is off"
+                                dashConnected -> "Showing the same scene sent to the bike dash"
+                                localSimulator.running -> "Interactive local simulator"
+                                else -> "Waiting for a bike connection"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (dashEnabled && (dashConnected || localSimulator.running)) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    ) {
+                        Text(
+                            when {
+                                !dashEnabled -> "OFF"
+                                dashConnected -> "BIKE"
+                                localSimulator.running -> "LOCAL"
+                                else -> "WAITING"
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            color = if (dashEnabled && (dashConnected || localSimulator.running)) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(526f / 300f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .drawWithContent {
+                            previewAnimationFrame.intValue
+                            drawContent()
+                        },
+                ) {
+                    val canvas = drawContext.canvas.nativeCanvas
+                    val saved = canvas.save()
+                    canvas.scale(size.width / 526f, size.height / 300f)
+                    previewSource.draw(canvas)
+                    canvas.restoreToCount(saved)
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        Triple(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Left", 10),
+                        Triple(Icons.Filled.CheckCircle, "Select", 24),
+                        Triple(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Right", 9),
+                        Triple(Icons.AutoMirrored.Filled.ArrowBack, "Back", 21),
+                    ).forEach { (icon, label, code) ->
+                        OutlinedButton(
+                            onClick = { onPreviewButton(code) },
+                            enabled = dashEnabled && (dashConnected || previewProtocol.signedIn),
+                            modifier = Modifier.weight(1f).height(52.dp),
+                        ) {
+                            Icon(icon, contentDescription = label)
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Frame rate", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            "${String.format(java.util.Locale.ROOT, "%.1f", streamFps)} fps",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("Data transferred", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            formatTransferSize(streamBytes),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
             }
         }
@@ -2883,6 +3105,14 @@ private fun DashScreen(
             )
         }
     }
+}
+
+private fun formatTransferSize(bytes: Long): String = when {
+    bytes < 1_024L -> "$bytes B"
+    bytes < 1_048_576L ->
+        "${String.format(java.util.Locale.ROOT, "%.1f", bytes / 1_024f)} KB"
+    else ->
+        "${String.format(java.util.Locale.ROOT, "%.1f", bytes / 1_048_576f)} MB"
 }
 
 @Composable
@@ -3591,6 +3821,8 @@ private fun shareCostsFile(
 @Composable
 private fun SettingsScreen(
     settingsStore: LocalSettingsStore,
+    frameRate: Int,
+    onFrameRateChange: (Int) -> Unit,
     onMessage: (String) -> Unit,
     bikeConnection: BikeConnectionSnapshot,
     dashConnected: Boolean,
@@ -3619,6 +3851,7 @@ private fun SettingsScreen(
     var selectedBike by remember { mutableStateOf<NearbyBikeWifi?>(null) }
     var speedDesign by remember { mutableStateOf(settingsStore.speedDesign()) }
     var speedPagesOpen by rememberSaveable { mutableStateOf(false) }
+    var frameRateMenuOpen by rememberSaveable { mutableStateOf(false) }
     val openBikeSetup = {
         selectedBike = null
         bikeSetupOpen = true
@@ -3694,6 +3927,40 @@ private fun SettingsScreen(
             },
             onClick = onOpenMusicAccess,
         )
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Dash frame rate", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Preview and bike stream · higher rates use more resources",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Box {
+                    OutlinedButton(onClick = { frameRateMenuOpen = true }) {
+                        Text("$frameRate FPS")
+                    }
+                    DropdownMenu(
+                        expanded = frameRateMenuOpen,
+                        onDismissRequest = { frameRateMenuOpen = false },
+                    ) {
+                        DASH_FRAME_RATE_CHOICES.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text("$option FPS") },
+                                onClick = {
+                                    onFrameRateChange(option)
+                                    frameRateMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (bikeSetupOpen) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
