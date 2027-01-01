@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -2045,7 +2046,11 @@ private fun PlanScreen(
                 ),
                 singleLine = true,
             )
-            if (showDestinationHistory) {
+            AnimatedVisibility(
+                visible = showDestinationHistory,
+                enter = fadeIn(tween(170)) + androidx.compose.animation.expandVertically(tween(200)),
+                exit = fadeOut(tween(120)) + androidx.compose.animation.shrinkVertically(tween(160)),
+            ) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(
                         Modifier.fillMaxWidth()
@@ -2133,7 +2138,12 @@ private fun PlanScreen(
                     }
                 }
             }
-            if (routing || routeMessage != null || candidateNavigation != null || externalMessage != null) {
+            AnimatedVisibility(
+                visible = routing || routeMessage != null || candidateNavigation != null ||
+                    externalMessage != null,
+                enter = fadeIn(tween(160)) + androidx.compose.animation.expandVertically(tween(200)),
+                exit = fadeOut(tween(120)) + androidx.compose.animation.shrinkVertically(tween(160)),
+            ) {
                 Card(Modifier.fillMaxWidth()) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
