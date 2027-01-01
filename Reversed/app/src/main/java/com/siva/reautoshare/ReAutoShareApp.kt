@@ -85,6 +85,7 @@ import com.siva.reautoshare.platform.DashConnectionSnapshot
 import com.siva.reautoshare.platform.LiveDashState
 import com.siva.reautoshare.platform.MusicListener
 import com.siva.reautoshare.platform.MusicSnapshot
+import com.siva.reautoshare.platform.PaperReminders
 import com.siva.reautoshare.profile.CrashPracticeStore
 import com.siva.reautoshare.profile.PaperDocument
 import com.siva.reautoshare.profile.PaperKind
@@ -106,6 +107,8 @@ import com.siva.reautoshare.ride.formatRideSpeed
 import com.siva.reautoshare.service.RideService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -456,6 +459,11 @@ private fun MainNavigation(
     var costVersion by remember { mutableIntStateOf(0) }
     val rides = remember(historyVersion) { historyRepository.load() }
     val units = settingsStore.units()
+    LaunchedEffect(historyVersion, profileLoaded) {
+        if (profileLoaded && riderProfile.remind) {
+            withContext(Dispatchers.IO) { PaperReminders.check(context) }
+        }
+    }
     var appPickDevice by rememberSaveable { mutableStateOf<String?>(null) }
     val appPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -603,6 +611,7 @@ private fun MainNavigation(
                 music,
                 settingsStore.units(),
                 dashInputController.snapshot(),
+                settingsStore.rainEnabled(),
             )
             delay(500L)
         }
@@ -2168,6 +2177,10 @@ private fun SettingsScreen(
     var calmMotion by rememberSaveable { mutableStateOf(settingsStore.calmMotion()) }
     var recordWithDash by rememberSaveable { mutableStateOf(settingsStore.recordWithDash()) }
     var autoConnect by rememberSaveable { mutableStateOf(settingsStore.autoConnect()) }
+    var rainEnabled by rememberSaveable { mutableStateOf(settingsStore.rainEnabled()) }
+    var rainWarnOnDash by rememberSaveable {
+        mutableStateOf(settingsStore.rainWarnOnDash())
+    }
     var stopAfterMinutes by rememberSaveable {
         mutableIntStateOf(settingsStore.stopAfterMinutes())
     }
@@ -2210,6 +2223,24 @@ private fun SettingsScreen(
         ) {
             autoConnect = !autoConnect
             settingsStore.setAutoConnect(autoConnect)
+        }
+        ToggleCard(
+            title = "Rain ahead",
+            subtitle = "The forecast around you, and along a planned ride. " +
+                "Forecast fetching is unavailable in this recreation.",
+            checked = rainEnabled,
+        ) {
+            rainEnabled = !rainEnabled
+            settingsStore.setRainEnabled(rainEnabled)
+        }
+        ToggleCard(
+            title = "Warn on the dash",
+            subtitle = "\"Rain in 25 min\" before rain on your route. " +
+                "Route forecasts are unavailable in this recreation.",
+            checked = rainWarnOnDash,
+        ) {
+            rainWarnOnDash = !rainWarnOnDash
+            settingsStore.setRainWarnOnDash(rainWarnOnDash)
         }
         SettingCard("Permissions", "Location, notifications, and devices") {
             onMessage("Permission setup is required")
@@ -2330,7 +2361,7 @@ private fun RiderProfileScreen(
                 Spacer(Modifier.height(4.dp))
                 Text("Papers and reminders", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Service dates use the saved month interval. Odometer-based reminders need a current odometer reading, which this recreation does not have.",
+                    "Service reminders use the saved date and odometer readings with recorded rides. Distance due stays unavailable until an odometer reading can be established.",
                     color = Color(0xFF9CA4B7),
                 )
                 ProfileField("Last service on (YYYY-MM-DD)", draft.serviceLastOn) {

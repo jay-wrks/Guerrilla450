@@ -1,6 +1,7 @@
 package com.siva.reautoshare.ride
 
 import android.content.Context
+import com.siva.reautoshare.profile.OdometerReading
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -307,6 +308,7 @@ data class RideCostRecord(
 
 class RideCostRepository(context: Context) {
     private val folder = File(context.noBackupFilesDir, "rides")
+    private val fillsFile = File(context.noBackupFilesDir, "costs/fills.costs")
 
     fun forRide(rideId: Long): List<RideCostRecord> {
         val file = File(folder, "$rideId.costs")
@@ -316,6 +318,22 @@ class RideCostRepository(context: Context) {
                 lines.mapNotNull(::parseLine).filter { it.rideId == rideId }.sortedBy { it.atMillis }.toList()
             }
         }.getOrDefault(emptyList())
+    }
+
+    fun odometerReadings(): List<OdometerReading> {
+        val fillCosts = if (fillsFile.isFile) {
+            runCatching {
+                fillsFile.useLines { lines -> lines.mapNotNull(::parseLine).toList() }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        return fillCosts.mapNotNull { cost ->
+            val km = cost.odometerKm
+                ?.takeIf { cost.kind == "FILL_UP" && it.isFinite() && it >= 0.0 }
+                ?: return@mapNotNull null
+            OdometerReading(km, cost.atMillis)
+        }
     }
 
     fun add(cost: RideCostRecord): Boolean {

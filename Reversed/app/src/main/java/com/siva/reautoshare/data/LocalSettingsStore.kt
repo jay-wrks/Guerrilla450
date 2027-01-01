@@ -14,6 +14,10 @@ class LocalSettingsStore(context: Context) {
 
     fun autoConnect(): Boolean = preferences.getBoolean(KEY_AUTO_CONNECT, true)
 
+    fun rainEnabled(): Boolean = preferences.getBoolean(KEY_RAIN_ON, false)
+
+    fun rainWarnOnDash(): Boolean = preferences.getBoolean(KEY_RAIN_WARN, false)
+
     fun stopAfterMinutes(): Int {
         val value = preferences.getInt(KEY_STOP_AFTER, DEFAULT_STOP_AFTER)
         return value.takeIf { it in STOP_AFTER_CHOICES } ?: DEFAULT_STOP_AFTER
@@ -44,6 +48,14 @@ class LocalSettingsStore(context: Context) {
         preferences.edit().putBoolean(KEY_AUTO_CONNECT, value).apply()
     }
 
+    fun setRainEnabled(value: Boolean) {
+        preferences.edit().putBoolean(KEY_RAIN_ON, value).apply()
+    }
+
+    fun setRainWarnOnDash(value: Boolean) {
+        preferences.edit().putBoolean(KEY_RAIN_WARN, value).apply()
+    }
+
     fun setBikeName(value: String) {
         require(value.isNotBlank()) { "Motorcycle name is required" }
         preferences.edit().putString(KEY_BIKE, value.trim()).apply()
@@ -54,6 +66,8 @@ class LocalSettingsStore(context: Context) {
         const val KEY_CALM_MOTION = "calm_motion"
         const val KEY_RECORD_WITH_DASH = "record_with_dash"
         const val KEY_AUTO_CONNECT = "auto_connect"
+        const val KEY_RAIN_ON = "rain_on"
+        const val KEY_RAIN_WARN = "rain_warn_on_dash"
         const val KEY_BIKE = "bike_name"
         const val KEY_STOP_AFTER = "stop_after_minutes"
         const val DEFAULT_STOP_AFTER = 10

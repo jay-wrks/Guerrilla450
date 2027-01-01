@@ -57,8 +57,9 @@ class LiveDashPictureSource {
         music: MusicSnapshot,
         units: String,
         display: DashInputSnapshot,
+        rainEnabled: Boolean,
     ) {
-        state = State(liveRide, music, units, display)
+        state = State(liveRide, music, units, display, rainEnabled)
     }
 
     fun draw(canvas: Canvas) {
@@ -68,7 +69,7 @@ class LiveDashPictureSource {
             DashDisplayView.HOME -> drawHome(canvas, current.display)
             DashDisplayView.SPEED -> drawSpeed(canvas, current.liveRide, current.units)
             DashDisplayView.MAP -> drawMap(canvas)
-            DashDisplayView.WEATHER -> Unit
+            DashDisplayView.WEATHER -> drawWeather(canvas, current.rainEnabled)
             DashDisplayView.MUSIC -> drawMusic(canvas, current.music, current.display)
             DashDisplayView.YOUTUBE -> drawYoutube(canvas, current.music)
             DashDisplayView.CALLS -> drawCalls(canvas, current.display)
@@ -198,6 +199,13 @@ class LiveDashPictureSource {
         drawText(canvas, "Map", 160f, 32f, -657409, outlined = true)
         drawText(canvas, "Finding GPS", 190f, 19f, -4932390)
         drawText(canvas, "Or share Google Maps", 214f, 17f, -4932390)
+    }
+
+    private fun drawWeather(canvas: Canvas, rainEnabled: Boolean) {
+        val copy = DashWeatherCopy.forEnabled(rainEnabled)
+        drawText(canvas, copy.title, 140f, 33f, -657409, outlined = true)
+        drawText(canvas, copy.subtitle, 168f, 17f, -4932390)
+        drawText(canvas, "Weather: Open-Meteo.com", 254f, 12f, -7432261)
     }
 
     private fun drawYoutube(canvas: Canvas, music: MusicSnapshot) {
@@ -957,5 +965,16 @@ class LiveDashPictureSource {
         val music: MusicSnapshot = MusicSnapshot(false, false, null, null, null),
         val units: String = "km",
         val display: DashInputSnapshot = DashInputSnapshot(),
+        val rainEnabled: Boolean = false,
     )
+}
+
+internal data class DashWeatherCopy(val title: String, val subtitle: String) {
+    companion object {
+        fun forEnabled(enabled: Boolean) = if (enabled) {
+            DashWeatherCopy("No forecast yet", "Around you, every 15 min while riding")
+        } else {
+            DashWeatherCopy("Rain ahead is off", "Turn it on in Settings on your phone")
+        }
+    }
 }

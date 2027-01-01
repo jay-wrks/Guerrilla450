@@ -15,10 +15,19 @@ import androidx.core.app.NotificationManagerCompat
 import com.siva.reautoshare.MainActivity
 import com.siva.reautoshare.R
 import com.siva.reautoshare.data.RiderProfileStore
+import com.siva.reautoshare.data.LocalSettingsStore
 import com.siva.reautoshare.profile.ExpiryReminder
+import com.siva.reautoshare.profile.OdometerRide
+import com.siva.reautoshare.profile.OdometerPolicy
+import com.siva.reautoshare.profile.OdometerReading
+import com.siva.reautoshare.ride.RideCostRepository
+import com.siva.reautoshare.ride.RideHistoryRepository
 import com.siva.reautoshare.profile.PaperReminderPolicy
 import java.io.File
 import java.io.IOException
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZonedDateTime
 
 object PaperReminders {
@@ -60,7 +69,7 @@ object PaperReminders {
                 cancel(app)
                 return
             }
-            val today = java.time.LocalDate.now()
+            val today = LocalDate.now()
             if (PaperReminderPolicy.quiet(java.time.LocalTime.now().hour)) return
             ensureChannel(app)
             if (Build.VERSION.SDK_INT >= 33 &&
@@ -78,9 +87,33 @@ object PaperReminders {
                 Log.w(TAG, "Paper notifications are disabled")
                 return
             }
-            val reminders = PaperReminderPolicy.reminders(profile, today)
+            val rides = RideHistoryRepository(app).load()
+            val readings = buildList {
+                val km = profile.serviceLastKm.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it >= 0.0 }
+                val date = profile.serviceLastOn.takeIf(String::isNotBlank)
+                    ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                if (km != null && date != null) {
+                    add(
+                        OdometerReading(
+                            km,
+                            date.atTime(LocalTime.NOON)
+                                .atZone(ZoneId.systemDefault())
+                                .toInstant()
+                                .toEpochMilli(),
+                        ),
+                    )
+                }
+                addAll(RideCostRepository(app).odometerReadings())
+            }
+            val currentOdometerKm = OdometerPolicy.currentKilometres(
+                readings,
+                rides.map { OdometerRide(it.startMillis, it.distanceMeters) },
+            )
+            val reminders = PaperReminderPolicy.reminders(profile, today, currentOdometerKm)
             val newReminders = store.newlyDue(reminders)
-            newReminders.forEach { show(app, it, today) }
+            val units = LocalSettingsStore(app).units()
+            newReminders.forEach { show(app, it, today, units) }
         } catch (exception: IOException) {
             Log.w(TAG, "Paper reminders couldn't be checked", exception)
         } catch (exception: SecurityException) {
@@ -88,7 +121,12 @@ object PaperReminders {
         }
     }
 
-    private fun show(context: Context, reminder: ExpiryReminder, today: java.time.LocalDate) {
+    private fun show(
+        context: Context,
+        reminder: ExpiryReminder,
+        today: LocalDate,
+        units: String,
+    ) {
         val activity = PendingIntent.getActivity(
             context,
             3,
@@ -99,9 +137,13 @@ object PaperReminders {
         )
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(PaperReminderPolicy.title(reminder, today))
-            .setContentText(PaperReminderPolicy.message(reminder))
-            .setStyle(Notification.BigTextStyle().bigText(PaperReminderPolicy.message(reminder)))
+            .setContentTitle(PaperReminderPolicy.title(reminder, today, units))
+            .setContentText(PaperReminderPolicy.message(reminder, units))
+            .setStyle(
+                Notification.BigTextStyle().bigText(
+                    PaperReminderPolicy.message(reminder, units),
+                ),
+            )
             .setContentIntent(activity)
             .setAutoCancel(true)
             .build()

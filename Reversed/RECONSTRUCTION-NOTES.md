@@ -377,10 +377,9 @@ cannot be opened.
   window, 09:00 daily schedule, and encrypted `told.sealed` history. These
   date-based reminders are connected to saved paper/insurance dates and
   service dates. Service due dates use the recovered
-  `lastOn.plusMonths(everyMonths)` rule. Distance-based service alerts remain
-  unavailable: original `Parts.odometer` derives the current reading from
-  service/cost odometer readings plus recorded rides, and that live owner is
-  not yet connected to the reminder worker.
+  `lastOn.plusMonths(everyMonths)` rule. Distance reminders now use the
+  latest service/fill-up odometer reading plus subsequent locally recorded
+  rides, matching the recovered `Parts.odometer` ordering and units.
 - **Crash safety:** `CrashAlert.tryCountdown` enters `AlarmKind.TRY`, and
   `CrashAlarm.COUNTDOWNS` supplies 20/30/45/60 seconds. The app now exposes a
   persisted, explicitly user-started practice countdown that sends nothing.
@@ -400,10 +399,10 @@ cannot be opened.
   `MotionFeed`/`CrashAlert` owner and settings/contact integration.
 - Route following, map tiles, and scenery-based share images/video remain
   unavailable because their service/runtime owners are not connected in this
-  recreation. The Open-Meteo endpoint and request parameters are verified in
-  `platform/Servers.java` and `core/ride/OpenMeteo.java`, but the original
-  `RainWatch`/`RainScene` state graph is not yet connected to the dashboard;
-  no forecast is fabricated.
+  recreation. Rain-on and warn-on-dash preferences now persist with the
+  source-backed defaults, and the dashboard shows the original off/empty
+  states; forecast fetching and `RainWatch` route/around state remain
+  unconnected, so no forecast is fabricated.
 - Original Play licensing and app-protection components were not copied.
 - APK compilation and unit tests do not validate runtime permissions,
   notifications, storage encryption, Wi-Fi/dash communication, or hardware
