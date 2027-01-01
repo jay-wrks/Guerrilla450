@@ -33,15 +33,40 @@ rewrite it for another SDK location.
 
 ## Local dash preview
 
-Open the **Dash** tab and choose **Preview dash without the bike**. The app
-starts an in-process loopback UDP dash simulator and runs the same protocol and
-picture pipeline used for a bike connection; it does not join bike Wi-Fi.
-The preview displays the app's outgoing Canvas scene and offers simulated
-left/select/right/back controls. The menu opens with Music selected, with
-Maps on the left and YouTube on the right, and animates focus changes.
-It does not decode the H.264 RTP stream, so the preview is not a video-decoding
-or bike-compatibility test. Choose **Stop local preview**
-before connecting to a real bike.
+The app opens on **Preview** and has a second **Destination** tab. The Preview
+screen always shows the dash connection status. While no dash is connected it
+automatically starts a local loopback dash session and streams encoded frames
+at the dash frame rate; controller buttons use that protocol too. The preview
+shows received frame/packet counts and is hidden once the real dash connects.
+The outgoing Canvas scene is not decoded from RTP/H.264. Choose **Destination**
+to select a route; the app returns
+to **Preview** when the route is ready. The menu opens with Music selected,
+with Maps on the left and YouTube on the right, and animates focus changes.
+Opening Maps before choosing a destination prompts you to set one on the phone;
+after route selection it shows the route. On Maps, Left/Right zoom out/in and
+Down returns to the menu.
+
+## Live navigation
+
+Open **Destination** for a full-screen map centered on the current GPS location.
+Search results appear over the map as you type; choosing a result calculates
+and previews its route. Long-press the map to choose a point and calculate its
+route. Use **Confirm destination** to set the route for the dash. GPS is
+required for routing, and search, routing, and map tiles require internet.
+Confirmed destinations are saved locally; use the history button beside search
+to select one again and recalculate its route.
+
+## Background bike dash
+
+When a bike is connected (or saved auto-reconnect is enabled), the app starts
+an ongoing foreground service that retains the bike connection, navigation
+route, GPS, and dash-picture stream after the app UI is dismissed. Its
+notification can switch the dash between Maps, Music, and YouTube, or
+disconnect the bike. Allow location and notification permissions for this
+behavior; a foreground-service notification is subject to Android notification
+settings. Android force-stop and device shutdown stop the service, and
+process-death recovery of the selected route is not implemented. Continuous GPS
+and Wi-Fi use battery.
 
 ## Evidence and scope
 

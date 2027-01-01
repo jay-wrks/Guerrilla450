@@ -26,13 +26,15 @@
   `reautoshare://join` links, and `open_group`, `open_devices`, and
   `open_profile` extras; `open_profile` now opens the profile destination.
 - Replaced the custom-view shell with a Compose root in
-  `ReAutoShareApp.kt`, including the recovered five tabs (`Ride`, `Dash`,
-  `Devices`, `Rides`, `Settings`), first-open motorcycle selection for
-  Himalayan 450, Guerrilla 450, and Bear 650, and local tab/card transitions.
-- Added a local Ride/Plan implementation based on the recovered RideScreen
-  tile names and actions: start/end recording state, group-ride entry,
-  rain/plan entry, route import selection, phone/GPS/battery status, and
-  last-ride state.
+  `ReAutoShareApp.kt`. The primary navigation is streamlined to two tabs:
+  `Preview` (Maps, Music, and YouTube dash views) and `Destination` (search or
+  import a route). First-open motorcycle selection remains available.
+- Added a route destination flow with place search, motorcycle route
+  calculation, GPX import, and route guidance. Selecting a destination returns
+  to Preview; opening Maps there displays the selected route. Place search is
+  gated on a fresh, validated GPS fix. Destination shows the GPS-found/waiting
+  state and a map centered on the fix; route requests use that fix as their
+  origin.
 - Added bounded (25 MB), validated local GPX persistence and restoration,
   selected-way persistence, and route previews in Plan/Ride. This is not
   route following: `RainWatch.followWay` depends on the unavailable verified
@@ -42,8 +44,8 @@
   and the recovered configurable stop-after delay.
 - Added local Settings persistence for the recovered units, calm-motion,
   automatic recording, automatic connection, and motorcycle choices.
-- Added Compose Dash states based on the recovered `Your dash`, connection,
-  beat, calls, joystick, and plan strings.
+- Added a focused Preview screen with the local dash simulator, bike
+  connection controls, and media-access status.
 - Added evidence-backed Devices states and runtime flows: Nearby-devices
   permission, Bluetooth settings, connected GATT device observation, device
   detail/forget interaction, and truthful no-device states.
@@ -473,11 +475,20 @@ reconnect stops safely when the sealed password cannot be opened.
 
 ## Incomplete or not testable
 
+- A foreground `DashKeepAliveService` now owns the shared bike/protocol/GPS
+  session and video encoder while connected, survives dismissal of the app
+  activity, and exposes Maps/Music/YouTube switching plus disconnect in its
+  notification. Location and notification permissions are required. The
+  physical bike and task-removal flow were not available for runtime
+  validation; Android force-stop/device shutdown still stop the service, and
+  route recovery after process death is not implemented.
 - Live crash detection and dispatch remain implementable source work; the
   original `MotionFeed`, `CrashWatch`, `CrashAlert`, and `CrashAlarm` exist,
   but their runtime state owner and settings/contact integration are not
   recreated.
-- Planned-route navigation and OpenFreeMap tiles are connected to the live dash.
+- Planned-route navigation and OpenFreeMap tiles render on both the Ride screen
+  and live dash; selecting Maps on the dash displays the route selected in the
+  app.
   Scenery-based share images/video remain unavailable because their recovered
   scenery/runtime owners are not connected. Around-you weather is implemented,
   but `RainWatch` route forecasts and warnings are not.

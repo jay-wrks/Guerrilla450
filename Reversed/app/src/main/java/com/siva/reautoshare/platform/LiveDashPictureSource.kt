@@ -1353,6 +1353,7 @@ class LiveDashPictureSource(context: Context) {
         )
 
     private fun drawMap(canvas: Canvas, state: State) {
+        val selectedRoute = state.selectedRouteWay
         if (state.liveRide.gps &&
             state.liveRide.latitude != null &&
             state.liveRide.longitude != null
@@ -1361,25 +1362,37 @@ class LiveDashPictureSource(context: Context) {
                 canvas,
                 state.liveRide,
                 state.display.mapZoom,
-                state.selectedRouteWay,
+                selectedRoute,
                 state.routeProgress,
                 state.units,
                 state.navigationGuidance,
                 state.navigationArrival,
             )
+            if (selectedRoute == null) {
+                val promptPaint = paint().apply { color = 0xDD080A12.toInt() }
+                canvas.drawRoundRect(RectF(48f, 112f, 478f, 188f), 14f, 14f, promptPaint)
+                drawText(canvas, "Choose destination", 150f, 24f, -657409, outlined = true)
+                drawText(canvas, "Set a route on your phone", 174f, 15f, -4932390)
+            }
             return
         }
-        val selectedRoute = state.selectedRouteWay
         if (selectedRoute == null) {
             drawText(canvas, "Map", 160f, 32f, -657409, outlined = true)
             drawText(
                 canvas,
-                if (state.liveRide.gps) "Live map tiles unavailable" else "Finding GPS",
+                "Choose destination",
                 190f,
-                19f,
+                22f,
+                -657409,
+                outlined = true,
+            )
+            drawText(
+                canvas,
+                if (state.liveRide.gps) "Set a route on your phone" else "Waiting for GPS · choose on your phone",
+                216f,
+                15f,
                 -4932390,
             )
-            drawText(canvas, "Or share Google Maps", 214f, 17f, -4932390)
             return
         }
 

@@ -57,26 +57,69 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         units: String,
         guidance: String?,
         arrival: String?,
+        cameraCenter: Pair<Double, Double>? = null,
+        minimumZoom: Int = MIN_ZOOM,
+        viewportWidth: Float = WIDTH,
+        viewportHeight: Float = HEIGHT,
+        showCaption: Boolean = true,
     ) {
         val latitude = ride.latitude ?: return
         val longitude = ride.longitude ?: return
-        val level = zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
-        val center = worldPoint(latitude, longitude, level)
+        val level = zoom.coerceIn(minimumZoom.coerceIn(0, MAX_ZOOM), MAX_ZOOM)
+        val mapLatitude = cameraCenter?.first ?: latitude
+        val mapLongitude = cameraCenter?.second ?: longitude
+        val center = worldPoint(mapLatitude, mapLongitude, level)
         val worldSize = TILE_SIZE * 2.0.pow(level)
 
         currentZoom = level
         canvas.drawColor(MAP_BACKGROUND)
         canvas.save()
-        canvas.clipRect(0f, 0f, WIDTH, HEIGHT)
-        canvas.rotate(-(ride.bearingDegrees ?: 0f), WIDTH / 2f, HEIGHT / 2f)
-        drawTiles(canvas, center.first, center.second, level)
+        canvas.clipRect(0f, 0f, viewportWidth, viewportHeight)
+        canvas.rotate(-(ride.bearingDegrees ?: 0f), viewportWidth / 2f, viewportHeight / 2f)
+        drawTiles(canvas, center.first, center.second, level, viewportWidth, viewportHeight)
         if (route != null) {
-            drawRoute(canvas, route, progress, center.first, center.second, worldSize, level)
+            drawRoute(
+                canvas,
+                route,
+                progress,
+                center.first,
+                center.second,
+                worldSize,
+                level,
+                viewportWidth,
+                viewportHeight,
+            )
         }
         canvas.restore()
 
-        drawPosition(canvas, ride.bearingDegrees)
-        drawCaption(canvas, route, progress, units, guidance, arrival, level)
+        if (cameraCenter == null) {
+            drawPosition(canvas, ride.bearingDegrees, viewportWidth, viewportHeight)
+        } else {
+            val position = screenPoint(
+                latitude,
+                longitude,
+                center.first,
+                center.second,
+                worldSize,
+                level,
+                viewportWidth,
+                viewportHeight,
+            )
+            drawPositionAt(canvas, position.first, position.second)
+        }
+        if (showCaption) {
+            drawCaption(
+                canvas,
+                route,
+                progress,
+                units,
+                guidance,
+                arrival,
+                level,
+                viewportWidth,
+                viewportHeight,
+            )
+        }
     }
 
     private fun drawTiles(
@@ -84,13 +127,15 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         centerX: Double,
         centerY: Double,
         zoom: Int,
+        viewportWidth: Float,
+        viewportHeight: Float,
     ) {
         val dataZoom = min(zoom, MAX_DATA_ZOOM)
         val displayFactor = 1 shl (zoom - dataZoom)
         val dataCenterX = centerX / displayFactor
         val dataCenterY = centerY / displayFactor
-        val halfWidth = WIDTH / (2.0 * displayFactor)
-        val halfHeight = HEIGHT / (2.0 * displayFactor)
+        val halfWidth = viewportWidth / (2.0 * displayFactor)
+        val halfHeight = viewportHeight / (2.0 * displayFactor)
         val minX = floor((dataCenterX - halfWidth) / TILE_SIZE).toInt()
         val maxX = floor((dataCenterX + halfWidth) / TILE_SIZE).toInt()
         val minY = floor((dataCenterY - halfHeight) / TILE_SIZE).toInt().coerceAtLeast(0)
@@ -107,10 +152,10 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                     parentPiece(dataZoom, x, y)
                 } ?: continue
                 val factor = 1 shl (zoom - source.zoom)
-                val sourceLeft = source.x * factor * TILE_SIZE - centerX + WIDTH / 2.0
-                val sourceTop = source.y * factor * TILE_SIZE - centerY + HEIGHT / 2.0
-                val targetLeft = x * displayFactor * TILE_SIZE - centerX + WIDTH / 2.0
-                val targetTop = y * displayFactor * TILE_SIZE - centerY + HEIGHT / 2.0
+                val sourceLeft = source.x * factor * TILE_SIZE - centerX + viewportWidth / 2.0
+                val sourceTop = source.y * factor * TILE_SIZE - centerY + viewportHeight / 2.0
+                val targetLeft = x * displayFactor * TILE_SIZE - centerX + viewportWidth / 2.0
+                val targetTop = y * displayFactor * TILE_SIZE - centerY + viewportHeight / 2.0
                 val targetRight = targetLeft + TILE_SIZE * displayFactor
                 val targetBottom = targetTop + TILE_SIZE * displayFactor
                 val scale = TILE_SIZE * factor / VECTOR_EXTENT
@@ -228,11 +273,22 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         centerY: Double,
         worldSize: Double,
         zoom: Int,
+        viewportWidth: Float,
+        viewportHeight: Float,
     ) {
         if (route.points.size < 2) return
         currentZoom = zoom
         val projected = route.points.map { point ->
-            screenPoint(point.latitude, point.longitude, centerX, centerY, worldSize, zoom)
+            screenPoint(
+                point.latitude,
+                point.longitude,
+                centerX,
+                centerY,
+                worldSize,
+                zoom,
+                viewportWidth,
+                viewportHeight,
+            )
         }
         val distances = DoubleArray(projected.size)
         for (index in 1 until projected.size) {
@@ -288,17 +344,31 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         canvas.drawCircle(projected.last().first, projected.last().second, 6f, fill)
     }
 
-    private fun drawPosition(canvas: Canvas, bearing: Float?) {
+    private fun drawPosition(
+        canvas: Canvas,
+        bearing: Float?,
+        viewportWidth: Float,
+        viewportHeight: Float,
+    ) {
+        drawPositionAt(canvas, viewportWidth / 2f, viewportHeight / 2f, bearing)
+    }
+
+    private fun drawPositionAt(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        bearing: Float? = null,
+    ) {
         fill.color = POSITION_HALO
-        canvas.drawCircle(WIDTH / 2f, HEIGHT / 2f, 14f, fill)
+        canvas.drawCircle(x, y, 14f, fill)
         fill.color = POSITION_FILL
-        canvas.drawCircle(WIDTH / 2f, HEIGHT / 2f, 9f, fill)
+        canvas.drawCircle(x, y, 9f, fill)
         if (bearing == null) return
         val arrow = Path().apply {
-            moveTo(WIDTH / 2f, HEIGHT / 2f - 13f)
-            lineTo(WIDTH / 2f - 6f, HEIGHT / 2f + 7f)
-            lineTo(WIDTH / 2f, HEIGHT / 2f + 4f)
-            lineTo(WIDTH / 2f + 6f, HEIGHT / 2f + 7f)
+            moveTo(x, y - 13f)
+            lineTo(x - 6f, y + 7f)
+            lineTo(x, y + 4f)
+            lineTo(x + 6f, y + 7f)
             close()
         }
         fill.color = Color.WHITE
@@ -313,10 +383,12 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         guidance: String?,
         arrival: String?,
         zoom: Int,
+        viewportWidth: Float,
+        viewportHeight: Float,
     ) {
         fill.color = CAPTION_BACKGROUND
-        canvas.drawRoundRect(RectF(8f, 6f, 518f, 42f), 8f, 8f, fill)
-        drawText(canvas, route?.name ?: "Map", 27f, 20f, LABEL_ACCENT, 21f, 486f)
+        canvas.drawRoundRect(RectF(8f, 6f, viewportWidth - 8f, 42f), 8f, 8f, fill)
+        drawText(canvas, route?.name ?: "Map", 27f, 20f, LABEL_ACCENT, 21f, viewportWidth - 40f)
         drawText(
             canvas,
             "z$zoom · ${tiles.status()}",
@@ -335,19 +407,24 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 "${if (units == "mi") "mi" else "km"}"
         }
         fill.color = CAPTION_BACKGROUND
-        canvas.drawRoundRect(RectF(8f, 256f, 518f, 294f), 8f, 8f, fill)
-        drawText(canvas, footer, 276f, 263f, LABEL_TEXT, 13f, 488f)
+        canvas.drawRoundRect(
+            RectF(8f, viewportHeight - 44f, viewportWidth - 8f, viewportHeight - 6f),
+            8f,
+            8f,
+            fill,
+        )
+        drawText(canvas, footer, viewportHeight - 34f, 263f, LABEL_TEXT, 13f, viewportWidth - 38f)
         val subline = when {
             route == null -> "© OpenFreeMap"
             arrival != null -> arrival
             guidance != null -> guidance
             else -> "Turn guidance unavailable for this route"
         }
-        drawText(canvas, subline, 286f, 263f, LABEL_MUTED, 11f, 488f)
+        drawText(canvas, subline, viewportHeight - 20f, 263f, LABEL_MUTED, 11f, viewportWidth - 38f)
         if (route != null && guidance != null) {
             fill.color = CAPTION_BACKGROUND
             canvas.drawRoundRect(RectF(40f, 49f, 486f, 77f), 7f, 7f, fill)
-            drawText(canvas, guidance, 68f, WIDTH / 2f, LABEL_ACCENT, 16f, 420f)
+            drawText(canvas, guidance, 68f, viewportWidth / 2f, LABEL_ACCENT, 16f, viewportWidth - 106f)
         }
     }
 
@@ -383,12 +460,15 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         centerY: Double,
         worldSize: Double,
         zoom: Int,
+        viewportWidth: Float,
+        viewportHeight: Float,
     ): Pair<Float, Float> {
         val point = worldPoint(latitude, longitude, zoom)
         var dx = point.first - centerX
         if (dx > worldSize / 2.0) dx -= worldSize
         if (dx < -worldSize / 2.0) dx += worldSize
-        return (WIDTH / 2.0 + dx).toFloat() to (HEIGHT / 2.0 + point.second - centerY).toFloat()
+        return (viewportWidth / 2.0 + dx).toFloat() to
+            (viewportHeight / 2.0 + point.second - centerY).toFloat()
     }
 
     private fun distanceMeters(

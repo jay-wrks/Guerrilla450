@@ -5,11 +5,9 @@ import org.junit.Test
 
 class DashInputControllerTest {
     @Test
-    fun mapZoomAndMusicBesideFollowTheDashMenuMapping() {
-        var now = 1_000L
+    fun mapLeftAndRightAlwaysControlZoom() {
         val musicKeys = mutableListOf<Int>()
         val controller = controller(
-            clock = { now },
             sendMusicKey = { musicKeys += it; true },
         )
         openView(controller, ringIndex = 0)
@@ -17,10 +15,10 @@ class DashInputControllerTest {
         controller.hear(19)
         assertEquals(15, controller.snapshot().mapZoom)
         controller.hear(5)
-        now += 100L
         controller.hear(19)
 
-        assertEquals(listOf(1), musicKeys)
+        assertEquals(16, controller.snapshot().mapZoom)
+        assertEquals(emptyList<Int>(), musicKeys)
     }
 
     @Test
@@ -36,6 +34,44 @@ class DashInputControllerTest {
         rightController.hear(19)
         rightController.hear(5)
         assertEquals(DashDisplayView.YOUTUBE, rightController.snapshot().view)
+    }
+
+    @Test
+    fun notificationCanSelectOnlySupportedDashViews() {
+        val controller = controller()
+
+        controller.selectView(DashDisplayView.MAP)
+        assertEquals(DashDisplayView.MAP, controller.snapshot().view)
+        controller.selectView(DashDisplayView.YOUTUBE)
+        assertEquals(DashDisplayView.YOUTUBE, controller.snapshot().view)
+        controller.selectView(DashDisplayView.HOME)
+        assertEquals(DashDisplayView.YOUTUBE, controller.snapshot().view)
+    }
+
+    @Test
+    fun previewButtonsNavigateDashAndBackToHome() {
+        val controller = controller()
+
+        controller.hear(20)
+        assertEquals(0, controller.snapshot().focus)
+        controller.hear(5)
+        assertEquals(DashDisplayView.MAP, controller.snapshot().view)
+        controller.hear(18)
+        assertEquals(DashDisplayView.HOME, controller.snapshot().view)
+    }
+
+    @Test
+    fun mapLeftAndRightZoomAndDownReturnsToMenu() {
+        val controller = controller()
+        controller.hear(20)
+        controller.hear(5)
+
+        controller.hear(20)
+        assertEquals(13, controller.snapshot().mapZoom)
+        controller.hear(19)
+        assertEquals(14, controller.snapshot().mapZoom)
+        controller.hear(7)
+        assertEquals(DashDisplayView.HOME, controller.snapshot().view)
     }
 
     @Test

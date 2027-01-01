@@ -342,6 +342,8 @@ class BikeConnectionController(context: Context) {
         return connected
     }
 
+    fun hasSavedConnection(): Boolean = preferences.contains(KEY_NAME)
+
     fun markDashLive() {
         previouslyLive = true
         reconnectAttempt = 0

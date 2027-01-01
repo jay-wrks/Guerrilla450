@@ -134,6 +134,13 @@ class DashInputController internal constructor(
     }
 
     @Synchronized
+    fun selectView(view: DashDisplayView) {
+        if (view in setOf(DashDisplayView.MAP, DashDisplayView.MUSIC, DashDisplayView.YOUTUBE)) {
+            current = current.copy(view = view)
+        }
+    }
+
+    @Synchronized
     fun updateCalls(calls: DashCallSnapshot) {
         val nextIndex = if (calls.favourites.isEmpty()) {
             0
@@ -237,15 +244,6 @@ class DashInputController internal constructor(
     }
 
     private fun moveMap(before: DashInputSnapshot, button: Button) {
-        if (before.musicBeside(clock())) {
-            when (button) {
-                Button.LEFT -> sendMusicKey(before, MUSIC_PREVIOUS)
-                Button.RIGHT -> sendMusicKey(before, MUSIC_NEXT)
-                Button.PRESS -> sendMusicKey(before, MUSIC_PLAY_PAUSE)
-                else -> Unit
-            }
-            return
-        }
         when (button) {
             Button.LEFT -> current = before.copy(mapZoom = (before.mapZoom - 1).coerceAtLeast(12))
             Button.RIGHT -> current = before.copy(mapZoom = (before.mapZoom + 1).coerceAtMost(17))
