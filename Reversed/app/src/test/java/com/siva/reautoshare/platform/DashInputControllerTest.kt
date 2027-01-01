@@ -37,6 +37,58 @@ class DashInputControllerTest {
     }
 
     @Test
+    fun capturedBikeJoystickCodesMoveMenuAndSelectMusic() {
+        val controller = controller()
+
+        controller.hear(0x09)
+        assertEquals(2, controller.snapshot().focus)
+        controller.hear(0x0a)
+        assertEquals(1, controller.snapshot().focus)
+        controller.hear(0x18)
+        assertEquals(DashDisplayView.MUSIC, controller.snapshot().view)
+        controller.hear(0x07)
+        assertEquals(DashDisplayView.HOME, controller.snapshot().view)
+    }
+
+    @Test
+    fun downAndBackReturnFromMusicAndYoutube() {
+        for (view in listOf(DashDisplayView.MUSIC, DashDisplayView.YOUTUBE)) {
+            for (code in listOf(0x07, 0x12)) {
+                val controller = controller()
+                controller.selectView(view)
+
+                controller.hear(code)
+
+                assertEquals(DashDisplayView.HOME, controller.snapshot().view)
+            }
+        }
+    }
+
+    @Test
+    fun delayedSelectAfterDashMarkerOpensMusicAndDownReturnsHome() {
+        var now = 1_000L
+        val controller = controller(clock = { now })
+
+        controller.hear(11)
+        now += 1_000L
+        controller.hear(24)
+
+        assertEquals(DashDisplayView.MUSIC, controller.snapshot().view)
+        controller.hear(0x07)
+        assertEquals(DashDisplayView.HOME, controller.snapshot().view)
+    }
+
+    @Test
+    fun immediateDuplicateSelectAfterDashMarkerIsIgnored() {
+        val controller = controller()
+
+        controller.hear(11)
+        controller.hear(24)
+
+        assertEquals(DashDisplayView.HOME, controller.snapshot().view)
+    }
+
+    @Test
     fun notificationCanSelectOnlySupportedDashViews() {
         val controller = controller()
 

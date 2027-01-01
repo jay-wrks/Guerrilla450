@@ -60,7 +60,6 @@ class BikeConnectionController(context: Context) {
         ?.apply { setReferenceCounted(false) }
     private val main = Handler(Looper.getMainLooper())
     private val preferences = appContext.getSharedPreferences("bike_connection", Context.MODE_PRIVATE)
-    private val passwords = BikePasswordStore(appContext)
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var network: Network? = null
     private var connectionGeneration = 0
@@ -133,7 +132,7 @@ class BikeConnectionController(context: Context) {
         return readBikeResults()
     }
 
-    fun connect(bike: NearbyBikeWifi, password: String): Boolean {
+    fun connect(bike: NearbyBikeWifi): Boolean {
         if (Build.VERSION.SDK_INT < 29) {
             current = BikeConnectionSnapshot(
                 BikeConnectionPhase.FAILED,
@@ -142,20 +141,11 @@ class BikeConnectionController(context: Context) {
             )
             return false
         }
-        if (bike.locked && password.length !in 8..63) {
-            current = BikeConnectionSnapshot(
-                BikeConnectionPhase.FAILED,
-                bike.name,
-                "The bike's password must be 8 to 63 characters",
-            )
-            return false
-        }
-        return beginConnection(bike, password, reconnectingAfterLoss = false)
+        return beginConnection(bike, reconnectingAfterLoss = false)
     }
 
     private fun beginConnection(
         bike: NearbyBikeWifi,
-        password: String,
         reconnectingAfterLoss: Boolean,
     ): Boolean {
         clearConnection(resetReconnect = !reconnectingAfterLoss)
@@ -171,8 +161,8 @@ class BikeConnectionController(context: Context) {
                     if (bike.radio.isNotBlank()) {
                         setBssid(android.net.MacAddress.fromString(bike.radio))
                     }
-                    if (password.isNotEmpty()) {
-                        setWpa2Passphrase(password)
+                    if (bike.locked) {
+                        setWpa2Passphrase(BIKE_WIFI_PASSWORD)
                     }
                 }
                 .build()
@@ -248,17 +238,7 @@ class BikeConnectionController(context: Context) {
                 .putString(KEY_RADIO, bike.radio)
                 .putBoolean(KEY_LOCKED, bike.locked)
                 .apply()
-            if (!passwords.save(password)) {
-                disconnect()
-                current = BikeConnectionSnapshot(
-                    BikeConnectionPhase.FAILED,
-                    bike.name,
-                    "The bike connected, but its password could not be secured",
-                )
-                false
-            } else {
-                true
-            }
+            true
         } catch (_: IllegalArgumentException) {
             clearConnection(resetReconnect = !reconnectingAfterLoss)
             current = BikeConnectionSnapshot(
@@ -314,15 +294,6 @@ class BikeConnectionController(context: Context) {
         val name = preferences.getString(KEY_NAME, null) ?: return false
         val radio = preferences.getString(KEY_RADIO, "") ?: ""
         val locked = preferences.getBoolean(KEY_LOCKED, false)
-        val password = passwords.load()
-        if (locked && password == null) {
-            current = BikeConnectionSnapshot(
-                BikeConnectionPhase.FAILED,
-                name,
-                "Enter your bike Wi-Fi password again",
-            )
-            return false
-        }
         if (Build.VERSION.SDK_INT < 29) {
             current = BikeConnectionSnapshot(
                 BikeConnectionPhase.FAILED,
@@ -333,7 +304,6 @@ class BikeConnectionController(context: Context) {
         }
         val connected = beginConnection(
             NearbyBikeWifi(name, radio, -1, locked),
-            password.orEmpty(),
             reconnectingAfterLoss = reconnectAfterLoss,
         )
         if (!connected && reconnectAfterLoss) {
@@ -343,6 +313,9 @@ class BikeConnectionController(context: Context) {
     }
 
     fun hasSavedConnection(): Boolean = preferences.contains(KEY_NAME)
+
+    fun savedConnectionName(): String? =
+        preferences.getString(KEY_NAME, null)?.takeIf { it.isNotBlank() }
 
     fun markDashLive() {
         previouslyLive = true
@@ -468,6 +441,7 @@ class BikeConnectionController(context: Context) {
         ) == PackageManager.PERMISSION_GRANTED
 
     private companion object {
+        const val BIKE_WIFI_PASSWORD = "12345678"
         const val KEY_NAME = "wifi_name"
         const val KEY_RADIO = "radio"
         const val KEY_LOCKED = "locked"

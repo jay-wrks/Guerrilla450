@@ -77,7 +77,9 @@ class DashKeepAliveService : Service() {
             }
             session.dashProtocol.onDashButton = { code ->
                 session.dashInputController.hear(code)
-                session.dashPictureSource.updateDisplay(session.dashInputController.snapshot())
+                val input = session.dashInputController.snapshot()
+                Log.i(TAG, "Joystick code=$code view=${input.view} focus=${input.focus}")
+                session.dashPictureSource.updateDisplay(input)
             }
             acquireWakeLock()
             serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

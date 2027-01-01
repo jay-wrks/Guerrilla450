@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationManagerCompat
@@ -589,8 +590,10 @@ private fun MainNavigation(
     val dashInputScope = rememberCoroutineScope()
     dashProtocol.onDashButton = { code ->
         dashInputController.hear(code)
+        val input = dashInputController.snapshot()
+        Log.i("DashInputTrace", "after code=$code view=${input.view} focus=${input.focus}")
         dashInputScope.launch {
-            dashPictureSource.updateDisplay(dashInputController.snapshot())
+            dashPictureSource.updateDisplay(input)
         }
     }
     localPreviewProtocol.onDashButton = { code ->
@@ -1098,7 +1101,9 @@ private fun MainNavigation(
             if (DashKeepAliveService.isRunning || currentDashServiceOwned) {
                 dashProtocol.onDashButton = { code ->
                     dashInputController.hear(code)
-                    dashPictureSource.updateDisplay(dashInputController.snapshot())
+                    val input = dashInputController.snapshot()
+                    Log.i("DashInputTrace", "after code=$code view=${input.view} focus=${input.focus}")
+                    dashPictureSource.updateDisplay(input)
                 }
             } else {
                 dashProtocol.onDashButton = null
@@ -1262,21 +1267,25 @@ private fun MainNavigation(
                     previewSource = dashPictureSource,
                     onSimulatorButton = localDashSimulator::sendButton,
                     nearbyBikes = nearbyBikes,
+                    savedBikeName = bikeConnectionController.savedConnectionName(),
                     music = music,
                     onMessage = onMessage,
                     onOpenMusicAccess = { openMusicAccess(context, onMessage) },
                     onScanBikes = {
                         nearbyBikes = bikeConnectionController.scan { nearbyBikes = it }
                     },
-                    onConnectBike = { bike, password ->
+                    onConnectBike = { bike ->
                         if (!notificationsAllowed) onRequestDashNotificationPermission()
                         dashProtocol.stop()
                         dashProtocol.resetReconnectHistory()
                         dashProtocolState = dashProtocol.snapshot()
                         dashProtocolSession = dashProtocol.sessionId()
                         dashProtocolWasLive = false
-                        val connectionRequested =
-                            bikeConnectionController.connect(bike, password)
+                        val connectionRequested = if (bike == null) {
+                            bikeConnectionController.reconnectSaved()
+                        } else {
+                            bikeConnectionController.connect(bike)
+                        }
                         if (connectionRequested) {
                             dashServiceOwned = DashKeepAliveService.start(context)
                             if (!dashServiceOwned) {
@@ -1284,6 +1293,7 @@ private fun MainNavigation(
                             }
                         }
                         bikeConnection = bikeConnectionController.snapshot()
+                        connectionRequested
                     },
                     onDisconnectBike = {
                         DashKeepAliveService.stop(context)
@@ -2653,16 +2663,16 @@ private fun DashScreen(
     previewSource: LiveDashPictureSource,
     onSimulatorButton: (Int) -> Unit,
     nearbyBikes: List<NearbyBikeWifi>,
+    savedBikeName: String?,
     music: MusicSnapshot,
     onMessage: (String) -> Unit,
     onOpenMusicAccess: () -> Unit,
     onScanBikes: () -> Unit,
-    onConnectBike: (NearbyBikeWifi, String) -> Unit,
+    onConnectBike: (NearbyBikeWifi?) -> Boolean,
     onDisconnectBike: () -> Unit,
 ) {
     var setupOpen by rememberSaveable { mutableStateOf(false) }
     var selectedBike by rememberSaveable { mutableStateOf<NearbyBikeWifi?>(null) }
-    var password by remember { mutableStateOf("") }
     val connectionText = when {
         localSimulator.running ->
             if (previewProtocol.signedIn) "Not connected · preview stream active"
@@ -2752,22 +2762,59 @@ private fun DashScreen(
             }
         }
         if (!setupOpen) {
-            OutlinedButton(
-                onClick = {
-                    setupOpen = true
-                    onScanBikes()
-                },
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Connect my bike") }
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        when {
+                            dashConnected ||
+                                bikeConnection.phase ==
+                                com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED ->
+                                onDisconnectBike()
+                            savedBikeName != null -> onConnectBike(null)
+                            else -> {
+                                setupOpen = true
+                                onScanBikes()
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        when {
+                            dashConnected ||
+                                bikeConnection.phase ==
+                                com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED ->
+                                "Disconnect bike"
+                            savedBikeName != null -> "Connect saved bike"
+                            else -> "Connect my bike"
+                        },
+                    )
+                }
+                if (savedBikeName != null) {
+                    TextButton(
+                        onClick = {
+                            setupOpen = true
+                            onScanBikes()
+                        },
+                    ) { Text("Change bike") }
+                }
+            }
         } else {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     Modifier.fillMaxWidth().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Pick your bike", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "It's the Wi-Fi name your dash is showing.",
+                        if (savedBikeName == null) "Choose your bike once"
+                        else "Choose a different bike",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        "Select the bike's RE_ Wi-Fi. We'll remember it for next time.",
                         color = Color(0xFF9CA4B7),
                     )
                     if (nearbyBikes.isEmpty()) {
@@ -2779,10 +2826,9 @@ private fun DashScreen(
                         nearbyBikes.forEach { bike ->
                             ActionCard(
                                 bike.name,
-                                if (bike.locked) "Has a password" else "No password",
+                                if (bike.locked) "Secured bike Wi-Fi" else "Open bike Wi-Fi",
                             ) {
                                 selectedBike = bike
-                                password = ""
                             }
                         }
                     }
@@ -2791,17 +2837,10 @@ private fun DashScreen(
                         TextButton(onClick = { setupOpen = false }) { Text("Back") }
                     }
                     selectedBike?.let { bike ->
-                        if (bike.locked) {
-                            TextField(
-                                value = password,
-                                onValueChange = { password = it },
-                                label = { Text("Password") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
                         Button(
-                            onClick = { onConnectBike(bike, password) },
+                            onClick = {
+                                if (onConnectBike(bike)) setupOpen = false
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Connect") }
                     }

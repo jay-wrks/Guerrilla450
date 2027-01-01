@@ -547,12 +547,11 @@ class DashProtocolClient(context: Context) {
                 )
             }
             answered = true
+            DashMessageCodec.buttonCodes(fields).forEach { code ->
+                Log.i("DashInputTrace", "received joystick code=$code")
+                onDashButton?.invoke(code)
+            }
             fields.forEach { field ->
-                if (field.group == 6 && field.item == 0) {
-                    field.value.lastOrNull()?.let { value ->
-                        onDashButton?.invoke(value.toInt() and 0xff)
-                    }
-                }
                 if (field.group == 7) {
                     when (field.item) {
                         0 -> modulus = BigInteger(1, field.value)
@@ -1186,7 +1185,7 @@ class DashProtocolClient(context: Context) {
 
     internal data class DashField(val group: Int, val item: Int, val value: ByteArray)
 
-    private object DashMessageCodec {
+    internal object DashMessageCodec {
         private val phone = "K1G ".toByteArray(Charsets.UTF_8)
 
         fun decode(bytes: ByteArray): List<DashField> {
@@ -1212,6 +1211,14 @@ class DashProtocolClient(context: Context) {
                     it.value.size >= phone.size &&
                     it.value.copyOfRange(0, phone.size).contentEquals(phone)
             } == true
+
+        fun buttonCodes(fields: List<DashField>): List<Int> = fields.mapNotNull { field ->
+            if ((field.group == 9 || field.group == 6) && field.item == 0) {
+                field.value.lastOrNull()?.toInt()?.and(0xff)
+            } else {
+                null
+            }
+        }
 
         fun encode(fields: List<DashField>, counter: Int, countsSender: Boolean): ByteArray {
             val prefix = phone + byteArrayOf((counter and 0xff).toByte())

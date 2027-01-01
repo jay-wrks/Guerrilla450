@@ -116,8 +116,10 @@ class DashInputController internal constructor(
         DashDisplayView.MUSIC,
         DashDisplayView.YOUTUBE,
     )
-    private var dashHolds = true
+    private var dashHolds = false
+    private var dashHoldsAtMillis = 0L
     private var lastWasSecondSet = false
+    private var lastWasSecondSetAtMillis = 0L
     private var deviceChoiceMade = false
 
     @Volatile
@@ -195,18 +197,27 @@ class DashInputController internal constructor(
         val button = joystick(code)
         if (code == DASH_TAKES_FIRST || code == DASH_TAKES_SECOND) {
             dashHolds = true
+            dashHoldsAtMillis = clock()
             lastWasSecondSet = false
             if (button != null) press(button)
             return
         }
         if (button == null) return
-        if (code == PRESS_PRIMARY && (dashHolds || lastWasSecondSet)) {
+        val now = clock()
+        if (code == PRESS_PRIMARY && (
+                (dashHolds && now - dashHoldsAtMillis in 0L..PRIMARY_DUPLICATE_WINDOW_MILLIS) ||
+                    (lastWasSecondSet &&
+                        now - lastWasSecondSetAtMillis in 0L..PRIMARY_DUPLICATE_WINDOW_MILLIS)
+                )
+        ) {
             dashHolds = false
             lastWasSecondSet = false
             return
         }
         dashHolds = false
+        dashHoldsAtMillis = 0L
         lastWasSecondSet = code in SECOND_SET
+        lastWasSecondSetAtMillis = if (lastWasSecondSet) now else 0L
         press(button)
     }
 
@@ -470,6 +481,7 @@ class DashInputController internal constructor(
         const val DASH_TAKES_FIRST = 11
         const val DASH_TAKES_SECOND = 6
         const val PRESS_PRIMARY = 24
+        const val PRIMARY_DUPLICATE_WINDOW_MILLIS = 300L
         const val CALL_ARM_MILLIS = 5_000L
         const val MUSIC_PLAY_PAUSE = 0
         const val MUSIC_NEXT = 1
