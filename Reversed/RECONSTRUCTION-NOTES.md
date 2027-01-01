@@ -413,10 +413,14 @@ cannot be opened.
   original `MotionFeed`, `CrashWatch`, `CrashAlert`, and `CrashAlarm` exist,
   but their runtime state owner and settings/contact integration are not
   recreated.
-- Route following, map tiles, and scenery-based share images/video remain
-  unavailable because their service/runtime owners are not connected in this
-  recreation. Around-you weather is implemented, but `RainWatch` route
-  forecasts and warnings are not.
+- Planned-route navigation and OpenFreeMap tiles are connected to the live dash.
+  Scenery-based share images/video remain unavailable because their recovered
+  scenery/runtime owners are not connected. Around-you weather is implemented,
+  but `RainWatch` route forecasts and warnings are not.
+- Service-planned route state is process-local, matching the original
+  `RainWatch` state owner; imported GPX data and its selected way are persisted.
+  Fuel-cost speed readings remain unavailable without the original fuel-basis
+  settings and price history, and are shown as unavailable rather than estimated.
 - Original Play licensing and app-protection components were not copied.
 - APK compilation and unit tests do not validate runtime permissions,
   notifications, storage encryption, Wi-Fi/dash communication, or hardware
@@ -478,16 +482,35 @@ authoritative.
   `speed_sets` choices. The Arrival reading uses Valhalla route-step timing and
   the recovered five-minute/2 km pace calibration; next-turn text comes only
   from returned maneuver data. It remains unavailable without a fresh on-route
-  fix. Fuel cost and non-Classic speed looks remain unimplemented.
+  fix.
 - Plan now requests Photon place results and Valhalla motorcycle routes from a
   fresh GPS fix. Route geometry, maneuver names, Ride progress, dash guidance,
   and estimated arrival are connected. Imported GPX still provides geometry
   only; no turn instructions are inferred.
-- OpenFreeMap's vector-tile source is identified in the original `MapTiles`,
-  but its PBF tile rendering is not connected here. The dash therefore shows
-  the route line without a geographic basemap; the renderer remains source work,
-  not a missing endpoint or credential.
+- OpenFreeMap's vector-tile source is identified in the original `MapTiles`;
+  see the map and speed-design follow-up below for the connected renderer.
+
+## Map and speed-design parity follow-up
+
+- The live MAP frame now loads the original OpenFreeMap source description,
+  asynchronously fetches PBF tiles, decodes the source's water, landcover,
+  buildings, transportation, place, and fuel layers, and overlays current GPS,
+  selected route geometry/progress, and only service-provided maneuver text.
+  It follows the recovered data zoom 14 ceiling, 200 MiB cache/150 MiB trim
+  target, stale source-description reuse, and 20-second failed-tile retry delay.
+- All ten recovered speed looks are selectable and persisted with the original
+  speed color, top-scale, sky, heading, background, alert, and three reading-set
+  choices. The ROAD scene uses fresh speed/heading for the recovered perspective
+  road motion; TILES follows the original six-reading selection order and
+  substitutes a turn panel only for an on-route service maneuver.
+- Service routes and their maneuvers remain transient, as in original
+  `RainWatch`; imported GPX geometry and selected-way state remain persisted.
+  GPX geometry never produces invented turn instructions. The optional fuel
+  cost reading remains unavailable because the original mileage/price basis
+  settings are not implemented in this recreation.
 - Validation: `cd Reversed && ./gradlew --no-daemon test assembleDebug`
-  passed (71 debug and 71 release unit tests). The debug APK retains package
-  `com.siva.reautoshare`, version 1.30.1 (44), min SDK 29, and target SDK 36.
-  No Android device/emulator or compatible bike/dash was connected.
+  passed (75 debug and 75 release unit tests). `aapt dump badging` reports
+  `com.siva.reautoshare`, version 1.30.1 (44), min SDK 29, target SDK 36, and
+  launcher `com.siva.reautoshare.MainActivity`. The build warns that AGP 8.6.1
+  was tested through compile SDK 35. `adb devices -l` found no device, so
+  network tile rendering and bike/dash runtime behavior remain unverified.

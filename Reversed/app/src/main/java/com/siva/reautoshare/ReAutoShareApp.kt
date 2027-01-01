@@ -74,7 +74,11 @@ import com.siva.reautoshare.platform.DashProtocolClient
 import com.siva.reautoshare.platform.DashProtocolPhase
 import com.siva.reautoshare.platform.DashProtocolSnapshot
 import com.siva.reautoshare.platform.DashSpeedDesign
+import com.siva.reautoshare.platform.DashSpeedColour
+import com.siva.reautoshare.platform.DashSpeedLook
 import com.siva.reautoshare.platform.DashSpeedRead
+import com.siva.reautoshare.platform.DashSpeedSky
+import com.siva.reautoshare.platform.DashSpeedTop
 import com.siva.reautoshare.platform.DashPictureEncoder
 import com.siva.reautoshare.platform.DashRideSnapshotPolicy
 import com.siva.reautoshare.platform.LiveDashGpsSource
@@ -548,7 +552,7 @@ private fun MainNavigation(
             bluetoothWatcher.allowed() && bluetoothWatcher.exists()
         }
     }
-    val dashPictureSource = remember { LiveDashPictureSource() }
+    val dashPictureSource = remember(context) { LiveDashPictureSource(context) }
     dashProtocol.onDashButton = dashInputController::hear
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
@@ -2781,6 +2785,10 @@ private fun SettingsScreen(
     }
     var speedDesign by remember { mutableStateOf(settingsStore.speedDesign()) }
     var speedPagesOpen by rememberSaveable { mutableStateOf(false) }
+    val saveSpeedDesign: (DashSpeedDesign) -> Unit = {
+        speedDesign = it
+        settingsStore.setSpeedDesign(it)
+    }
     ScreenList {
         SettingCard("Motorcycle", settingsStore.bikeName())
         SettingCard("Units", if (units == "km") "Kilometres (km/h)" else "Miles (mph)") {
@@ -2813,36 +2821,123 @@ private fun SettingsScreen(
             calmMotion = !calmMotion
             settingsStore.setCalmMotion(calmMotion)
         }
+        ChoiceSettingCard(
+            title = "Speed design",
+            subtitle = speedDesign.look.description,
+            choices = DashSpeedLook.entries,
+            label = DashSpeedLook::label,
+        ) {
+            saveSpeedDesign(speedDesign.copy(look = it))
+        }
+        ChoiceSettingCard(
+            title = "Speed colours",
+            subtitle = speedDesign.colour.label,
+            choices = DashSpeedColour.entries,
+            label = DashSpeedColour::label,
+        ) {
+            saveSpeedDesign(speedDesign.copy(colour = it))
+        }
+        ToggleCard(
+            title = "Speed background",
+            subtitle = "Draw a background for the selected design.",
+            checked = speedDesign.ownGround,
+        ) {
+            saveSpeedDesign(speedDesign.copy(ownGround = !speedDesign.ownGround))
+        }
+        ToggleCard(
+            title = "Speed alert",
+            subtitle = "Highlight speed above the selected limit.",
+            checked = speedDesign.alert,
+        ) {
+            saveSpeedDesign(speedDesign.copy(alert = !speedDesign.alert))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            TextButton(
+                onClick = { saveSpeedDesign(speedDesign.moveAlert(-1, units)) },
+                enabled = speedDesign.alertKmh > DashSpeedDesign.ALERT_MIN_KMH,
+            ) {
+                Text("Lower")
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Speed alert limit", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "${speedDesign.alertSpeed(units)} ${if (units == "mi") "mph" else "km/h"}",
+                    color = Color(0xFF9CA4B7),
+                )
+            }
+            TextButton(
+                onClick = { saveSpeedDesign(speedDesign.moveAlert(1, units)) },
+                enabled = speedDesign.alertKmh < DashSpeedDesign.ALERT_MAX_KMH,
+            ) {
+                Text("Raise")
+            }
+        }
+        ChoiceSettingCard(
+            title = "Speed scale",
+            subtitle = "${speedDesign.top.kilometresPerHour} km/h · " +
+                "${speedDesign.top.milesPerHour} mph",
+            choices = DashSpeedTop.entries,
+            label = DashSpeedTop::label,
+        ) {
+            saveSpeedDesign(speedDesign.copy(top = it))
+        }
+        ToggleCard(
+            title = "Show heading",
+            subtitle = "Include the current GPS heading where the design supports it.",
+            checked = speedDesign.heading,
+        ) {
+            saveSpeedDesign(speedDesign.copy(heading = !speedDesign.heading))
+        }
+        ChoiceSettingCard(
+            title = "Speed sky",
+            subtitle = speedDesign.sky.label,
+            choices = DashSpeedSky.entries,
+            label = DashSpeedSky::label,
+        ) {
+            saveSpeedDesign(speedDesign.copy(sky = it))
+        }
+        ToggleCard(
+            title = "Dark at night",
+            subtitle = "Use the dark bright-sun palette after sunset.",
+            checked = speedDesign.darkAtNight,
+        ) {
+            saveSpeedDesign(speedDesign.copy(darkAtNight = !speedDesign.darkAtNight))
+        }
         SettingCard(
             "Speed readings",
-            "After a press: ${speedDesign.sets[1].joinToString(" · ") { it.label }}; " +
+            "Main page: ${speedDesign.sets[0].joinToString(" · ") { it.label }}; " +
+                "after a press: ${speedDesign.sets[1].joinToString(" · ") { it.label }}; " +
                 "after two: ${speedDesign.sets[2].joinToString(" · ") { it.label }}",
         ) {
             speedPagesOpen = !speedPagesOpen
         }
         if (speedPagesOpen) {
             Text(
-                "Choose the three readings shown on each classic speed page. " +
+                "Choose the readings used by speed designs that show a reading set. " +
                     "Unavailable values remain unavailable on the dash.",
                 color = Color(0xFF9CA4B7),
+            )
+            SpeedReadingSetEditor(
+                title = "Main page",
+                page = 0,
+                design = speedDesign,
+                onChange = saveSpeedDesign,
             )
             SpeedReadingSetEditor(
                 title = "After a press",
                 page = 1,
                 design = speedDesign,
-                onChange = {
-                    speedDesign = it
-                    settingsStore.setSpeedDesign(it)
-                },
+                onChange = saveSpeedDesign,
             )
             SpeedReadingSetEditor(
                 title = "After two presses",
                 page = 2,
                 design = speedDesign,
-                onChange = {
-                    speedDesign = it
-                    settingsStore.setSpeedDesign(it)
-                },
+                onChange = saveSpeedDesign,
             )
         }
         ToggleCard(
@@ -2879,6 +2974,34 @@ private fun SettingsScreen(
             onOpenSafety,
         )
         SettingCard("About", "REAutoShare 1.30.1 recreation") { onMessage("Version 1.30.1") }
+    }
+}
+
+@Composable
+private fun <T : Any> ChoiceSettingCard(
+    title: String,
+    subtitle: String,
+    choices: List<T>,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        SettingCard(title, subtitle) { expanded = true }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            choices.forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text(label(choice)) },
+                    onClick = {
+                        expanded = false
+                        onSelect(choice)
+                    },
+                )
+            }
+        }
     }
 }
 

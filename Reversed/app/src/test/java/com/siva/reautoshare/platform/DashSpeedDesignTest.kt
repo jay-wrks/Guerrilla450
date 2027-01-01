@@ -10,6 +10,34 @@ class DashSpeedDesignTest {
             "DISTANCE,TIME,AVERAGE;AVERAGE,TOP,MOVING;HEIGHT,CLIMBED,CLOCK",
             DashSpeedDesign.DEFAULT.toPreferenceValue(),
         )
+        assertEquals(DashSpeedLook.EDGE, DashSpeedDesign.DEFAULT.look)
+        assertEquals(DashSpeedColour.NEON, DashSpeedDesign.DEFAULT.colour)
+        assertEquals(80, DashSpeedDesign.DEFAULT.alertKmh)
+        assertEquals(DashSpeedTop.USUAL, DashSpeedDesign.DEFAULT.top)
+        assertEquals(DashSpeedSky.AUTO, DashSpeedDesign.DEFAULT.sky)
+    }
+
+    @Test
+    fun everyRecoveredSpeedLookCanBeSelected() {
+        assertEquals(
+            listOf(
+                "Edge light",
+                "Last 5 minutes",
+                "Open road",
+                "Tiles",
+                "Rolling numbers",
+                "Speed and trail",
+                "Bright sun",
+                "Wave",
+                "Speed and more",
+                "Classic",
+            ),
+            DashSpeedLook.entries.map { it.label },
+        )
+        assertEquals(
+            listOf(3, 2, 2, 3, 3, 3, 3, 3, 3, 2),
+            DashSpeedLook.entries.map { it.readingCount },
+        )
     }
 
     @Test
@@ -22,6 +50,12 @@ class DashSpeedDesignTest {
             DashSpeedDesign.DEFAULT,
             DashSpeedDesign.fromPreference("DISTANCE,TIME;AVERAGE,TOP,MOVING;HEIGHT,CLIMBED,CLOCK"),
         )
+        assertEquals(
+            DashSpeedDesign.DEFAULT,
+            DashSpeedDesign.fromPreference(
+                "DISTANCE,DISTANCE,AVERAGE;AVERAGE,TOP,MOVING;HEIGHT,CLIMBED,CLOCK",
+            ),
+        )
     }
 
     @Test
@@ -31,6 +65,18 @@ class DashSpeedDesignTest {
         assertEquals(
             listOf(DashSpeedRead.MOVING, DashSpeedRead.TOP, DashSpeedRead.AVERAGE),
             changed.sets[1],
+        )
+    }
+
+    @Test
+    fun alertStepsUseSelectedUnitsAndStayWithinTheOriginalRange() {
+        assertEquals(85, DashSpeedDesign.DEFAULT.moveAlert(1, "km").alertKmh)
+        assertEquals(75, DashSpeedDesign.DEFAULT.moveAlert(-1, "km").alertKmh)
+        assertEquals(89, DashSpeedDesign.DEFAULT.moveAlert(1, "mi").alertKmh)
+        assertEquals(72, DashSpeedDesign.DEFAULT.moveAlert(-1, "mi").alertKmh)
+        assertEquals(
+            DashSpeedDesign.ALERT_MAX_KMH,
+            DashSpeedDesign.DEFAULT.copy(alertKmh = 159).moveAlert(1, "km").alertKmh,
         )
     }
 }

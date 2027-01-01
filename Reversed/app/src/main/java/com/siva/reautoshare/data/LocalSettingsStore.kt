@@ -2,6 +2,10 @@ package com.siva.reautoshare.data
 
 import android.content.Context
 import com.siva.reautoshare.platform.DashSpeedDesign
+import com.siva.reautoshare.platform.DashSpeedColour
+import com.siva.reautoshare.platform.DashSpeedLook
+import com.siva.reautoshare.platform.DashSpeedSky
+import com.siva.reautoshare.platform.DashSpeedTop
 
 /** Local subset of Settings whose defaults and labels are visible in the recovered UI. */
 class LocalSettingsStore(context: Context) {
@@ -27,8 +31,26 @@ class LocalSettingsStore(context: Context) {
     fun bikeName(): String = preferences.getString(KEY_BIKE, "No motorcycle selected")
         ?: "No motorcycle selected"
 
-    fun speedDesign(): DashSpeedDesign =
-        DashSpeedDesign.fromPreference(preferences.getString(KEY_SPEED_SETS, null))
+    fun speedDesign(): DashSpeedDesign {
+        val defaults = DashSpeedDesign.DEFAULT
+        val alertKmh = preferences.getInt(KEY_SPEED_ALERT_KMH, defaults.alertKmh)
+            .takeIf { it in DashSpeedDesign.ALERT_MIN_KMH..DashSpeedDesign.ALERT_MAX_KMH }
+            ?: defaults.alertKmh
+        return DashSpeedDesign.fromPreference(preferences.getString(KEY_SPEED_SETS, null)).copy(
+            look = enumPreference(KEY_SPEED_LOOK, defaults.look),
+            colour = enumPreference(KEY_SPEED_COLOUR, defaults.colour),
+            ownGround = preferences.getBoolean(KEY_SPEED_OWN_GROUND, defaults.ownGround),
+            alert = preferences.getBoolean(KEY_SPEED_ALERT, defaults.alert),
+            alertKmh = alertKmh,
+            top = enumPreference(KEY_SPEED_TOP, defaults.top),
+            heading = preferences.getBoolean(KEY_SPEED_HEADING, defaults.heading),
+            sky = enumPreference(KEY_SPEED_SKY, defaults.sky),
+            darkAtNight = preferences.getBoolean(
+                KEY_SPEED_DARK_AT_NIGHT,
+                defaults.darkAtNight,
+            ),
+        )
+    }
 
     fun setUnits(value: String) {
         require(value == "km" || value == "mi") { "Unsupported units: $value" }
@@ -66,8 +88,26 @@ class LocalSettingsStore(context: Context) {
     }
 
     fun setSpeedDesign(value: DashSpeedDesign) {
-        preferences.edit().putString(KEY_SPEED_SETS, value.toPreferenceValue()).apply()
+        preferences.edit()
+            .putString(KEY_SPEED_SETS, value.toPreferenceValue())
+            .putString(KEY_SPEED_LOOK, value.look.name)
+            .putString(KEY_SPEED_COLOUR, value.colour.name)
+            .putBoolean(KEY_SPEED_OWN_GROUND, value.ownGround)
+            .putBoolean(KEY_SPEED_ALERT, value.alert)
+            .putInt(KEY_SPEED_ALERT_KMH, value.alertKmh)
+            .putString(KEY_SPEED_TOP, value.top.name)
+            .putBoolean(KEY_SPEED_HEADING, value.heading)
+            .putString(KEY_SPEED_SKY, value.sky.name)
+            .putBoolean(KEY_SPEED_DARK_AT_NIGHT, value.darkAtNight)
+            .apply()
     }
+
+    private inline fun <reified T : Enum<T>> enumPreference(
+        key: String,
+        default: T,
+    ): T = preferences.getString(key, null)?.let { value ->
+        enumValues<T>().firstOrNull { it.name == value }
+    } ?: default
 
     private companion object {
         const val KEY_UNITS = "units"
@@ -78,6 +118,15 @@ class LocalSettingsStore(context: Context) {
         const val KEY_RAIN_WARN = "rain_warn_on_dash"
         const val KEY_BIKE = "bike_name"
         const val KEY_SPEED_SETS = "speed_sets"
+        const val KEY_SPEED_LOOK = "speed_look"
+        const val KEY_SPEED_COLOUR = "speed_colour"
+        const val KEY_SPEED_OWN_GROUND = "speed_own_ground"
+        const val KEY_SPEED_ALERT = "speed_alert"
+        const val KEY_SPEED_ALERT_KMH = "speed_alert_kmh"
+        const val KEY_SPEED_TOP = "speed_top"
+        const val KEY_SPEED_HEADING = "speed_heading"
+        const val KEY_SPEED_SKY = "speed_sky"
+        const val KEY_SPEED_DARK_AT_NIGHT = "speed_dark_at_night"
         const val KEY_STOP_AFTER = "stop_after_minutes"
         const val DEFAULT_STOP_AFTER = 10
         val STOP_AFTER_CHOICES = setOf(10, 30, 60, 120)
