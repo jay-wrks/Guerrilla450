@@ -352,15 +352,8 @@ class DashInputController internal constructor(
     }
 
     private fun moveTrail(before: DashInputSnapshot, button: Button) {
-        if (before.musicBeside(clock())) {
-            when (button) {
-                Button.LEFT -> sendMusicKey(before, MUSIC_PREVIOUS)
-                Button.RIGHT -> sendMusicKey(before, MUSIC_NEXT)
-                Button.PRESS -> sendMusicKey(before, MUSIC_PLAY_PAUSE)
-                else -> Unit
-            }
-        } else if (button == Button.PRESS) {
-            current = before.copy(musicBesideAtMillis = clock())
+        if (button == Button.LEFT || button == Button.RIGHT) {
+            current = before.copy(view = DashDisplayView.SPEED)
         }
     }
 

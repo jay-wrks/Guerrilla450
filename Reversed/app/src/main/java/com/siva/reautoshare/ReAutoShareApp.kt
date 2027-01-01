@@ -109,6 +109,8 @@ import com.siva.reautoshare.ride.LiveRideSnapshot
 import com.siva.reautoshare.ride.DashRideAction
 import com.siva.reautoshare.ride.DashRidePolicy
 import com.siva.reautoshare.ride.GpxRoute
+import com.siva.reautoshare.ride.GpxRouteProgress
+import com.siva.reautoshare.ride.GpxRouteProgressTracker
 import com.siva.reautoshare.ride.formatRideDistance
 import com.siva.reautoshare.ride.formatRideDuration
 import com.siva.reautoshare.ride.formatRideSpeed
@@ -498,6 +500,9 @@ private fun MainNavigation(
     bikeConnectionController.autoReconnect = settingsStore.autoConnect()
     var activeRide by rememberSaveable { mutableStateOf(rideRecorder.isActive()) }
     var liveRide by remember { mutableStateOf(rideRecorder.snapshot()) }
+    val selectedRouteWay = importedRoute?.ways?.getOrNull(selectedRouteWayIndex ?: -1)
+    val routeProgressTracker = remember { GpxRouteProgressTracker() }
+    var routeProgress by remember { mutableStateOf<GpxRouteProgress?>(null) }
     var dashConnection by remember { mutableStateOf(liveDashState.connection()) }
     var bikeConnection by remember { mutableStateOf(bikeConnectionController.snapshot()) }
     var dashProtocolState by remember { mutableStateOf(dashProtocol.snapshot()) }
@@ -565,7 +570,15 @@ private fun MainNavigation(
         }
         onDispose { liveDashGps.close() }
     }
-    LaunchedEffect(rideRecorder, activeRide, locationAllowed) {
+    LaunchedEffect(
+        rideRecorder,
+        activeRide,
+        locationAllowed,
+        importedRoute,
+        selectedRouteWayIndex,
+    ) {
+        routeProgressTracker.reset()
+        routeProgress = null
         var weatherJob: Job? = null
         while (isActive) {
             val recordedRide = rideRecorder.snapshot()
@@ -601,11 +614,26 @@ private fun MainNavigation(
             groupRideController.updateRide(rideRecorder.isActive())
             groupWasActive.value = groupIsActive
             groupRide = currentGroupRide
-            liveRide = DashRideSnapshotPolicy.merge(
+            val mergedRide = DashRideSnapshotPolicy.merge(
                 recordedRide,
                 dashGps,
                 System.currentTimeMillis(),
             )
+            liveRide = mergedRide
+            val routeProgressSnapshot = if (
+                selectedRouteWay != null && mergedRide.gps &&
+                mergedRide.latitude != null && mergedRide.longitude != null
+            ) {
+                routeProgressTracker.update(
+                    selectedRouteWay,
+                    mergedRide.latitude,
+                    mergedRide.longitude,
+                    mergedRide.lastFixMillis,
+                )
+            } else {
+                null
+            }
+            routeProgress = routeProgressSnapshot
             dashConnection = liveDashState.connection()
             bikeConnection = bikeConnectionController.snapshot()
             val network = bikeConnectionController.currentNetwork()
@@ -749,6 +777,8 @@ private fun MainNavigation(
                 dashInputController.snapshot(),
                 rainEnabled,
                 DashWeatherCopy.forSnapshot(rainEnabled, weatherStatus, weatherNow),
+                selectedRouteWay,
+                routeProgressSnapshot,
             )
             delay(500L)
         }
@@ -896,7 +926,8 @@ private fun MainNavigation(
                     active = activeRide,
                     liveRide = liveRide,
                     units = units,
-                    selectedRouteWay = importedRoute?.ways?.getOrNull(selectedRouteWayIndex ?: -1),
+                    selectedRouteWay = selectedRouteWay,
+                    routeProgress = routeProgress,
                     onClearRoute = { onSelectRouteForRide(null) },
                     hasLastRide = rides.isNotEmpty(),
                     onStart = startRide,
@@ -1337,6 +1368,7 @@ private fun RideScreen(
     liveRide: LiveRideSnapshot,
     units: String,
     selectedRouteWay: GpxRoute.Way?,
+    routeProgress: GpxRouteProgress?,
     onClearRoute: () -> Unit,
     hasLastRide: Boolean,
     onStart: () -> Unit,
@@ -1358,7 +1390,21 @@ private fun RideScreen(
             )
             RoutePreview(selectedRouteWay.points)
             Text(
-                "Road matching and dash turn-by-turn need the original route service, which isn't configured here.",
+                routeProgress?.let {
+                    "Approx. ${formatRideDistance(it.alongMeters, units)} of " +
+                        "${formatRideDistance(it.routeLengthMeters, units)} $units; " +
+                        "nearest route point ${formatRideDistance(it.offRouteMeters, units)} $units away."
+                } ?: if (!locationAllowed) {
+                    "Allow precise location to show GPX route progress."
+                } else if (liveRide.gps) {
+                    "Route progress is unavailable for this GPS fix."
+                } else {
+                    "Waiting for a fresh GPS fix to show route progress."
+                },
+                color = Color(0xFF9CA4B7),
+            )
+            Text(
+                "Turn-by-turn needs route-service steps; they are not present in this GPX.",
                 color = Color(0xFF9CA4B7),
             )
             OutlinedButton(onClick = onClearRoute, modifier = Modifier.fillMaxWidth()) {

@@ -25,6 +25,18 @@ class DashInputControllerTest {
     }
 
     @Test
+    fun trailLeftAndRightReturnToTheSpeedView() {
+        for (button in listOf(20, 19)) {
+            val controller = controller()
+            openView(controller, ringIndex = 6)
+
+            controller.hear(button)
+
+            assertEquals(DashDisplayView.SPEED, controller.snapshot().view)
+        }
+    }
+
+    @Test
     fun callsRequireTheOriginalFiveSecondSecondPressAndUseSelectedFavourite() {
         var now = 2_000L
         val calls = RecordingCallActions()

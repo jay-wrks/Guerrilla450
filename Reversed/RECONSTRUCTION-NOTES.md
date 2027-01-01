@@ -450,3 +450,24 @@ authoritative.
   `com.siva.reautoshare` 1.30.1 (44), min SDK 29, target SDK 36, launcher
   `MainActivity`. No Android device/emulator or compatible bike/dash was
   connected, so hardware behavior remains unverified.
+
+## Dashboard, route, and media parity pass
+
+- The dash now uses the original `SpeedDesign` default pages: heading/distance,
+  average/top/moving, and height/climbed/clock. GPS altitude and climb use the
+  recovered smoothing and 15 m ascent threshold from `ClimbMeter`.
+- A selected GPX way now feeds both Ride and dash state. Local progress and
+  nearest-route distance follow `Route.locate`'s bounded search and 300 m
+  whole-route fallback; no turn instructions are inferred from GPX geometry.
+- Music and YouTube pictures now use current media-session artwork, the
+  original metadata-key fallback order and 160/256 px bounds. Last-played art
+  is saved as `last_song.png` and rendered with the recovered circular or
+  16:9 crop. TRAIL left/right inputs now return to SPEED as in `DashMenu`.
+- Live map tiles, map zoom, and maneuver following remain unavailable:
+  `TileSource` is not connected, and GPX files do not contain the route-service
+  steps required for turn guidance.
+- Validation: `cd Reversed && ./gradlew --no-daemon test assembleDebug`
+  passed (63 debug and 63 release unit tests). APK identity is
+  `com.siva.reautoshare` 1.30.1 (44), min SDK 29, target SDK 36, launch
+  activity `MainActivity`. `adb devices -l` showed no connected device, so
+  media, GPS, and dash runtime behavior remains unverified on hardware.

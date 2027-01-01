@@ -32,6 +32,21 @@ internal object DashRideSnapshotPolicy {
                 liveGps.ready -> liveGps.fixMillis
                 else -> 0L
             },
+            latitude = when {
+                useRecordedRide && recordedRide.latitude != null -> recordedRide.latitude
+                liveGps.ready -> liveGps.latitude
+                else -> null
+            },
+            longitude = when {
+                useRecordedRide && recordedRide.longitude != null -> recordedRide.longitude
+                liveGps.ready -> liveGps.longitude
+                else -> null
+            },
+            bearingDegrees = if (liveGps.ready) liveGps.bearingDegrees else null,
+            movingMillis = recordedRide.movingMillis,
+            topSpeedMetersPerSecond = recordedRide.topSpeedMetersPerSecond,
+            heightMeters = liveGps.altitudeMeters ?: recordedRide.heightMeters,
+            climbedMeters = recordedRide.climbedMeters,
         )
     }
 }

@@ -1,5 +1,6 @@
 package com.siva.reautoshare.platform
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -7,6 +8,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
@@ -15,7 +17,12 @@ import android.text.TextUtils
 import android.text.TextPaint
 import com.siva.reautoshare.ride.LiveRideSnapshot
 import com.siva.reautoshare.ride.DashTrailGeometry
+import com.siva.reautoshare.ride.GpxRoute
+import com.siva.reautoshare.ride.GpxRouteProgress
+import com.siva.reautoshare.ride.LiveTrailPoint
 import com.siva.reautoshare.ride.NormalizedTrailPoint
+import com.siva.reautoshare.ride.formatRideDistance
+import com.siva.reautoshare.ride.formatRideSpeed
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -60,8 +67,18 @@ class LiveDashPictureSource {
         display: DashInputSnapshot,
         rainEnabled: Boolean,
         weather: DashWeatherCopy = DashWeatherCopy.forEnabled(rainEnabled),
+        selectedRouteWay: GpxRoute.Way? = null,
+        routeProgress: GpxRouteProgress? = null,
     ) {
-        state = State(liveRide, music, units, display, weather)
+        state = State(
+            liveRide,
+            music,
+            units,
+            display,
+            weather,
+            selectedRouteWay,
+            routeProgress,
+        )
     }
 
     fun draw(canvas: Canvas) {
@@ -71,7 +88,7 @@ class LiveDashPictureSource {
             DashDisplayView.HOME -> drawHome(canvas, current.display)
             DashDisplayView.SPEED ->
                 drawSpeed(canvas, current.liveRide, current.units, current.display)
-            DashDisplayView.MAP -> drawMap(canvas)
+            DashDisplayView.MAP -> drawMap(canvas, current)
             DashDisplayView.WEATHER -> drawWeather(canvas, current.weather)
             DashDisplayView.MUSIC -> drawMusic(canvas, current.music, current.display)
             DashDisplayView.YOUTUBE -> drawYoutube(canvas, current.music, current.display)
@@ -190,46 +207,181 @@ class LiveDashPictureSource {
         }
         if (!ride.speedAvailable) {
             drawText(canvas, "Speed unavailable", 174f, 27f, -657409, outlined = true)
-            if (ride.active) {
-                val distance = ride.distanceMeters / metresPerUnit
-                val distanceText = if (distance < 99.95) {
-                    String.format(Locale.getDefault(), "%.1f", distance)
-                } else {
-                    String.format(Locale.getDefault(), "%,d", distance.roundToInt())
-                }
-                drawText(
-                    canvas,
-                    "$distanceText ${if (miles) "mi" else "km"}",
-                    262f,
-                    25f,
-                    -13834753,
-                )
-            }
+            drawSpeedDetails(canvas, ride, units, display)
             return
         }
         drawText(canvas, shownSpeed.roundToInt().toString(), 188f, 122f, -657409, outlined = true)
         drawText(canvas, if (miles) "mph" else "km/h", 218f, 24f, -4932390)
-        if (ride.active) {
-            val distance = ride.distanceMeters / metresPerUnit
-            val distanceText = if (distance < 99.95) {
-                String.format(Locale.getDefault(), "%.1f", distance)
-            } else {
-                String.format(Locale.getDefault(), "%,d", distance.roundToInt())
+        drawSpeedDetails(canvas, ride, units, display)
+    }
+
+    private fun drawSpeedDetails(
+        canvas: Canvas,
+        ride: LiveRideSnapshot,
+        units: String,
+        display: DashInputSnapshot,
+    ) {
+        val miles = units == "mi"
+        val distanceUnit = if (miles) "mi" else "km"
+        val heightUnit = if (miles) "ft" else "m"
+        val page = Math.floorMod(display.speedPage, DEFAULT_SPEED_PAGE_COUNT)
+        val readings = when (page) {
+            0 -> buildList {
+                ride.bearingDegrees?.let { add(compassName(it)) }
+                if (ride.active) {
+                    add("${formatRideDistance(ride.distanceMeters, units)} $distanceUnit")
+                }
             }
+            1 -> {
+                val averageSpeed = if (ride.active && ride.movingMillis > 0L) {
+                    (ride.distanceMeters / (ride.movingMillis / 1_000.0)).toFloat()
+                } else {
+                    null
+                }
+                listOf(
+                    "Average ${averageSpeed?.let { formatRideSpeed(it, units) } ?: "–"}" +
+                        if (averageSpeed == null) "" else " ${if (miles) "mph" else "km/h"}",
+                    "Top ${
+                        if (ride.active) formatRideSpeed(ride.topSpeedMetersPerSecond, units)
+                        else "–"
+                    }" + if (ride.active) " ${if (miles) "mph" else "km/h"}" else "",
+                    "Moving ${if (ride.active) speedHours(ride.movingMillis) else "–"}" +
+                        if (ride.active) " h" else "",
+                )
+            }
+            else -> {
+                val height = ride.heightMeters?.let {
+                    (if (miles) it / 0.3048f else it).roundToInt().toString()
+                }
+                val climbed = ride.climbedMeters?.let {
+                    (if (miles) it / 0.3048f else it).roundToInt().toString()
+                }
+                val timePattern = if (display.hours24) "HH:mm" else "h:mm a"
+                val clock = LocalTime.now().format(
+                    DateTimeFormatter.ofPattern(timePattern, Locale.getDefault()),
+                )
+                listOf(
+                    "Height ${height ?: "–"}" + if (height == null) "" else " $heightUnit",
+                    "Climbed ${climbed ?: "–"}" + if (climbed == null) "" else " $heightUnit",
+                    "Clock $clock",
+                )
+            }
+        }
+        if (readings.isNotEmpty()) {
             drawText(
                 canvas,
-                "$distanceText ${if (miles) "mi" else "km"}",
+                readings.joinToString("  ·  "),
                 262f,
-                25f,
+                if (page == 0) 21f else 16f,
                 -13834753,
+                outlined = page != 0,
+                maxWidth = 440f,
             )
         }
     }
 
-    private fun drawMap(canvas: Canvas) {
-        drawText(canvas, "Map", 160f, 32f, -657409, outlined = true)
-        drawText(canvas, "Finding GPS", 190f, 19f, -4932390)
-        drawText(canvas, "Or share Google Maps", 214f, 17f, -4932390)
+    private fun drawMap(canvas: Canvas, state: State) {
+        val selectedRoute = state.selectedRouteWay
+        if (selectedRoute == null) {
+            drawText(canvas, "Map", 160f, 32f, -657409, outlined = true)
+            drawText(
+                canvas,
+                if (state.liveRide.gps) "Live map tiles unavailable" else "Finding GPS",
+                190f,
+                19f,
+                -4932390,
+            )
+            drawText(canvas, "Or share Google Maps", 214f, 17f, -4932390)
+            return
+        }
+
+        val points = DashTrailGeometry.normalize(
+            selectedRoute.points.map { LiveTrailPoint(it.latitude, it.longitude) },
+        )
+        drawText(canvas, selectedRoute.name, 34f, 22f, -657409, outlined = true, maxWidth = 440f)
+        if (points.size < 2) {
+            drawText(canvas, "GPX route preview unavailable", 154f, 21f, -4932390)
+            return
+        }
+        val path = Path()
+        points.forEachIndexed { index, point ->
+            val x = trailX(point)
+            val y = trailY(point)
+            if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        val paint = paint().apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = 14f
+            color = 1_077_771_263
+        }
+        canvas.drawPath(path, paint)
+        paint.strokeWidth = 6f
+        paint.color = -657409
+        paint.shader =
+            LinearGradient(180f, 80f, 346f, 196f, -7647745, -12747777, Shader.TileMode.CLAMP)
+        canvas.drawPath(path, paint)
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = -12717918
+        canvas.drawCircle(trailX(points.first()), trailY(points.first()), 8f, paint)
+        paint.color = -657409
+        canvas.drawCircle(trailX(points.last()), trailY(points.last()), 8f, paint)
+        drawText(canvas, "S", 145f, 12f, -657409, centerX = trailX(points.first()))
+        drawText(canvas, "E", 145f, 12f, -657409, centerX = trailX(points.last()))
+
+        val progress = state.routeProgress
+        if (progress != null) {
+            val fraction = if (progress.routeLengthMeters > 0.0) {
+                (progress.alongMeters / progress.routeLengthMeters).toFloat().coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 4f
+            paint.color = -14275507
+            canvas.drawLine(82f, 251f, 444f, 251f, paint)
+            paint.color = -657409
+            canvas.drawLine(82f, 251f, 82f + 362f * fraction, 251f, paint)
+            drawText(
+                canvas,
+                "${formatRideDistance(progress.alongMeters, state.units)} / " +
+                    "${formatRideDistance(progress.routeLengthMeters, state.units)} " +
+                    "${distanceUnit(state.units)}" +
+                    " · nearest point ${formatRideDistance(progress.offRouteMeters, state.units)} away",
+                276f,
+                13f,
+                -4932390,
+                maxWidth = 460f,
+            )
+        } else {
+            drawText(
+                canvas,
+                if (state.liveRide.gps) {
+                    "Route progress unavailable"
+                } else {
+                    "Waiting for a fresh GPS fix"
+                },
+                266f,
+                16f,
+                -4932390,
+            )
+        }
+        drawText(canvas, "Saved GPX preview · map tiles unavailable", 294f, 11f, -7432261)
+    }
+
+    private fun distanceUnit(units: String) = if (units == "mi") "mi" else "km"
+
+    private fun compassName(degrees: Float): String {
+        val normalized = ((degrees % 360f) + 360f) % 360f
+        val index = (normalized / 45f).roundToInt() % COMPASS_POINTS.size
+        return COMPASS_POINTS[index]
+    }
+
+    private fun speedHours(millis: Long): String {
+        val minutes = (millis.coerceAtLeast(0L) / 60_000L)
+        return String.format(Locale.ROOT, "%d:%02d", minutes / 60L, minutes % 60L)
     }
 
     private fun drawWeather(canvas: Canvas, copy: DashWeatherCopy) {
@@ -277,11 +429,17 @@ class LiveDashPictureSource {
         )
         canvas.drawRoundRect(thumbnail, 12f, 12f, paint)
         paint.shader = null
+        val artwork = music.youtubeArtwork?.takeUnless { it.isRecycled }
+        if (artwork != null) {
+            drawYoutubeArtwork(canvas, artwork, thumbnail)
+        }
         if (!music.youtubePlaying) {
             paint.color = -1207630323
             canvas.drawRoundRect(thumbnail, 12f, 12f, paint)
+            drawPlayMark(canvas, 263f, 102f, 26f, -657409)
+        } else if (artwork == null) {
+            drawPlayMark(canvas, 263f, 102f, 26f, -657409)
         }
-        drawPlayMark(canvas, 263f, 102f, 26f, -657409)
 
         val progressY = thumbnail.bottom + 10f
         paint.style = Paint.Style.STROKE
@@ -786,6 +944,52 @@ class LiveDashPictureSource {
         canvas.drawPath(path, paint)
     }
 
+    private fun drawCircularArtwork(canvas: Canvas, bitmap: Bitmap) {
+        val side = minOf(bitmap.width, bitmap.height)
+        if (side <= 0) return
+        val source = Rect(
+            (bitmap.width - side) / 2,
+            (bitmap.height - side) / 2,
+            (bitmap.width + side) / 2,
+            (bitmap.height + side) / 2,
+        )
+        val destination = RectF(205f, 62f, 321f, 178f)
+        val clip = Path().apply { addCircle(263f, 120f, 58f, Path.Direction.CW) }
+        val saved = canvas.save()
+        canvas.clipPath(clip)
+        canvas.drawBitmap(
+            bitmap,
+            source,
+            destination,
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG),
+        )
+        canvas.restoreToCount(saved)
+    }
+
+    private fun drawYoutubeArtwork(canvas: Canvas, bitmap: Bitmap, destination: RectF) {
+        val width = minOf(bitmap.width.toFloat(), bitmap.height * 16f / 9f)
+        val height = width * 9f / 16f
+        if (width <= 0f || height <= 0f) return
+        val source = Rect(
+            ((bitmap.width - width) / 2f).toInt(),
+            ((bitmap.height - height) / 2f).toInt(),
+            ((bitmap.width + width) / 2f).toInt(),
+            ((bitmap.height + height) / 2f).toInt(),
+        )
+        val clip = Path().apply {
+            addRoundRect(destination, 12f, 12f, Path.Direction.CW)
+        }
+        val saved = canvas.save()
+        canvas.clipPath(clip)
+        canvas.drawBitmap(
+            bitmap,
+            source,
+            destination,
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG),
+        )
+        canvas.restoreToCount(saved)
+    }
+
     private fun drawMusicNote(canvas: Canvas, x: Float, y: Float, color: Int) {
         val path = Path().apply {
             moveTo(x + 7f, y - 13f)
@@ -889,6 +1093,12 @@ class LiveDashPictureSource {
         )
         canvas.drawCircle(263f, 120f, 58f, paint)
         paint.shader = null
+        val artwork = music.displayArtwork?.takeUnless { it.isRecycled }
+        if (artwork != null) {
+            drawCircularArtwork(canvas, artwork)
+        } else {
+            drawMusicNote(canvas, 263f, 120f, -657409)
+        }
         if (!music.playing) {
             paint.color = -1207630323
             canvas.drawCircle(263f, 120f, 58f, paint)
@@ -1027,5 +1237,12 @@ class LiveDashPictureSource {
         val units: String = "km",
         val display: DashInputSnapshot = DashInputSnapshot(),
         val weather: DashWeatherCopy = DashWeatherCopy.forEnabled(false),
+        val selectedRouteWay: GpxRoute.Way? = null,
+        val routeProgress: GpxRouteProgress? = null,
     )
+
+    private companion object {
+        const val DEFAULT_SPEED_PAGE_COUNT = 3
+        val COMPASS_POINTS = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+    }
 }

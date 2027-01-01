@@ -19,6 +19,7 @@ data class LiveDashGpsSnapshot(
     val longitude: Double? = null,
     val bearingDegrees: Float? = null,
     val speedAvailable: Boolean = false,
+    val altitudeMeters: Float? = null,
 )
 
 class LiveDashGpsSource(context: Context) : AutoCloseable {
@@ -63,6 +64,9 @@ class LiveDashGpsSource(context: Context) : AutoCloseable {
                     location.latitude,
                     location.longitude,
                     location.bearing.takeIf { location.hasBearing() },
+                    location.altitude.toFloat().takeIf {
+                        location.hasAltitude() && location.altitude.isFinite()
+                    },
                     speedAvailable,
                 )
             }
@@ -101,6 +105,7 @@ class LiveDashGpsSource(context: Context) : AutoCloseable {
                 fix.longitude,
                 fix.bearingDegrees,
                 fix.speedAvailable,
+                fix.altitudeMeters,
             )
         } else {
             LiveDashGpsSnapshot()
@@ -129,6 +134,7 @@ class LiveDashGpsSource(context: Context) : AutoCloseable {
         val latitude: Double,
         val longitude: Double,
         val bearingDegrees: Float?,
+        val altitudeMeters: Float?,
         val speedAvailable: Boolean,
     )
 

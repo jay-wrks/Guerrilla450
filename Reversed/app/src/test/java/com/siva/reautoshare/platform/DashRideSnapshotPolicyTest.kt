@@ -102,6 +102,44 @@ class DashRideSnapshotPolicyTest {
     }
 
     @Test
+    fun mergedRideKeepsCoordinatesAndAltitudeFromTheFreshFix() {
+        val result = DashRideSnapshotPolicy.merge(
+            recordedRide = LiveRideSnapshot(
+                active = true,
+                gps = true,
+                speedMetersPerSecond = 4.0f,
+                distanceMeters = 240.0,
+                lastFixMillis = 9_500L,
+                recordingSession = true,
+                speedAvailable = true,
+                latitude = 51.5,
+                longitude = -0.12,
+                movingMillis = 60_000L,
+                topSpeedMetersPerSecond = 9.0f,
+                heightMeters = 30.0f,
+                climbedMeters = 15.0f,
+            ),
+            liveGps = LiveDashGpsSnapshot(
+                ready = true,
+                fixMillis = 9_600L,
+                latitude = 51.51,
+                longitude = -0.13,
+                bearingDegrees = 120.0f,
+                altitudeMeters = 32.0f,
+            ),
+            nowMillis = 10_000L,
+        )
+
+        assertEquals(51.5, result.latitude!!, 0.0)
+        assertEquals(-0.12, result.longitude!!, 0.0)
+        assertEquals(120.0f, result.bearingDegrees)
+        assertEquals(32.0f, result.heightMeters)
+        assertEquals(15.0f, result.climbedMeters)
+        assertEquals(60_000L, result.movingMillis)
+        assertEquals(9.0f, result.topSpeedMetersPerSecond)
+    }
+
+    @Test
     fun restoredPausedRideKeepsItsDistanceWithoutClaimingFreshGps() {
         val restored = LiveRideSnapshot(
             active = true,

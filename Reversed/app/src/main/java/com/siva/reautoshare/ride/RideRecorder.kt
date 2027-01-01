@@ -51,6 +51,13 @@ data class LiveRideSnapshot(
     val startMillis: Long = 0L,
     val recordingSession: Boolean = false,
     val speedAvailable: Boolean = false,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val bearingDegrees: Float? = null,
+    val movingMillis: Long = 0L,
+    val topSpeedMetersPerSecond: Float = 0.0f,
+    val heightMeters: Float? = null,
+    val climbedMeters: Float? = null,
 )
 
 /**
@@ -236,6 +243,9 @@ class RideRecorder private constructor(context: Context) {
             speedMetersPerSecond = 0.0f,
             recordingSession = false,
             speedAvailable = false,
+            latitude = null,
+            longitude = null,
+            bearingDegrees = null,
         )
     }
 
@@ -399,7 +409,7 @@ class RideRecorder private constructor(context: Context) {
                     speed = location.speed.takeIf {
                         location.hasSpeed() && it.isFinite() && it >= 0.0f
                     },
-                    altitude = location.altitude.takeIf { location.hasAltitude() },
+                    altitude = location.altitude.takeIf { location.hasAltitude() && it.isFinite() },
                 )
             }
         }
@@ -413,6 +423,9 @@ class RideRecorder private constructor(context: Context) {
         private var lastSpeed = 0.0f
         private var speed = 0.0f
         private var speedAvailable = false
+        private var heightMeters: Float? = null
+        private var lowHeightMeters = 0.0f
+        private var climbedMeters = 0.0f
         private var stats = RecordedRideStats(startMillis, startMillis, 0.0, 0L, 0.0f)
 
         @Synchronized
@@ -420,6 +433,7 @@ class RideRecorder private constructor(context: Context) {
             if (fix.accuracyMeters > 35.0f || fix.timeMillis < stats.startMillis) return false
             val previous = last
             if (previous == null) {
+                addAltitude(fix.altitude)
                 last = fix
                 lastSpeed = fix.speed ?: 0.0f
                 speed = movingSpeed(lastSpeed)
@@ -430,6 +444,7 @@ class RideRecorder private constructor(context: Context) {
             }
             val elapsed = fix.timeMillis - previous.timeMillis
             if (elapsed <= 0L) return false
+            addAltitude(fix.altitude)
             val distance = metresBetween(previous, fix)
             val impliedSpeed = distance / (elapsed / 1000.0)
             if (impliedSpeed > 70.0) {
@@ -496,7 +511,29 @@ class RideRecorder private constructor(context: Context) {
             startMillis = stats.startMillis,
             recordingSession = true,
             speedAvailable = speedAvailable,
+            latitude = last?.latitude,
+            longitude = last?.longitude,
+            movingMillis = stats.movingMillis,
+            topSpeedMetersPerSecond = stats.topSpeedMetersPerSecond,
+            heightMeters = heightMeters,
+            climbedMeters = climbedMeters,
         )
+
+        private fun addAltitude(altitude: Double?) {
+            if (altitude == null || !altitude.isFinite()) return
+            var filtered = altitude.toFloat()
+            val previous = heightMeters
+            if (previous != null) {
+                filtered = ((filtered - previous) * 0.15f) + previous
+            }
+            heightMeters = filtered
+            if (previous == null || filtered < lowHeightMeters) {
+                lowHeightMeters = filtered
+            } else if (filtered - lowHeightMeters >= 15.0f) {
+                climbedMeters += filtered - lowHeightMeters
+                lowHeightMeters = filtered
+            }
+        }
 
         private fun keep(fix: RecordedFix) {
             trail += LiveTrailPoint(fix.latitude, fix.longitude)
