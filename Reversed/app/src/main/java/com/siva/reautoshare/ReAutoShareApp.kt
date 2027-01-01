@@ -74,6 +74,14 @@ import com.siva.reautoshare.platform.DashRideSnapshotPolicy
 import com.siva.reautoshare.platform.LiveDashGpsSource
 import com.siva.reautoshare.platform.LiveDashCallSource
 import com.siva.reautoshare.platform.LiveDashPictureSource
+import com.siva.reautoshare.platform.GroupConnectionPhase
+import com.siva.reautoshare.platform.GroupRideController
+import com.siva.reautoshare.platform.GroupRideSnapshot
+import com.siva.reautoshare.platform.DashWeatherCopy
+import com.siva.reautoshare.platform.DashWeatherSnapshot
+import com.siva.reautoshare.platform.OpenMeteoWeatherRepository
+import com.siva.reautoshare.platform.RainForecastPhase
+import com.siva.reautoshare.platform.RainForecastResult
 import com.siva.reautoshare.platform.NearbyBikeWifi
 import com.siva.reautoshare.platform.DeviceChoiceState
 import com.siva.reautoshare.platform.DeviceRepository
@@ -105,10 +113,13 @@ import com.siva.reautoshare.ride.formatRideDistance
 import com.siva.reautoshare.ride.formatRideDuration
 import com.siva.reautoshare.ride.formatRideSpeed
 import com.siva.reautoshare.service.RideService
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -117,6 +128,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import android.graphics.Bitmap
+
+private const val WEATHER_REFRESH_MILLIS = 15 * 60 * 1000L
+private const val WEATHER_RETAIN_MILLIS = 45 * 60 * 1000L
 
 private val ReAutoShareColors = darkColorScheme(
     background = Color(0xFF05060D),
@@ -135,6 +149,8 @@ fun ReAutoShareApp(
     activity: Activity,
     externalMessage: String?,
     profileRequest: Int,
+    groupRequest: Int,
+    groupInviteLink: String?,
     riderProfile: RiderProfile,
     profileLoaded: Boolean,
     profileLoadError: String?,
@@ -152,6 +168,7 @@ fun ReAutoShareApp(
     onImportGpx: (Uri) -> Unit,
     onSelectRouteForRide: (Int?) -> Unit,
     onClearImportedRoute: () -> Unit,
+    onConsumeGroupInvite: () -> Unit,
 ) {
     var firstOpen by rememberSaveable {
         mutableStateOf(
@@ -269,6 +286,8 @@ fun ReAutoShareApp(
                 MainNavigation(
                     externalMessage = externalMessage,
                     profileRequest = profileRequest,
+                    groupRequest = groupRequest,
+                    groupInviteLink = groupInviteLink,
                     riderProfile = riderProfile,
                     profileLoaded = profileLoaded,
                     profileLoadError = profileLoadError,
@@ -347,6 +366,7 @@ fun ReAutoShareApp(
                             ),
                         )
                     },
+                    onConsumeGroupInvite = onConsumeGroupInvite,
                 )
             }
         }
@@ -380,6 +400,8 @@ private fun FirstOpenScreen(
 private fun MainNavigation(
     externalMessage: String?,
     profileRequest: Int,
+    groupRequest: Int,
+    groupInviteLink: String?,
     riderProfile: RiderProfile,
     profileLoaded: Boolean,
     profileLoadError: String?,
@@ -409,10 +431,13 @@ private fun MainNavigation(
     locationAllowed: Boolean,
     onRequestLocation: () -> Unit,
     onRequestCalls: () -> Unit,
+    onConsumeGroupInvite: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var profileOpen by rememberSaveable { mutableStateOf(false) }
     var safetyOpen by rememberSaveable { mutableStateOf(false) }
+    var groupOpen by rememberSaveable { mutableStateOf(false) }
+    var groupLinkInput by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(profileRequest) {
         if (profileRequest > 0) {
             profileOpen = true
@@ -420,8 +445,35 @@ private fun MainNavigation(
             tab = tabs.lastIndex
         }
     }
+    LaunchedEffect(groupRequest) {
+        if (groupRequest > 0) {
+            groupOpen = true
+            tab = 0
+        }
+    }
+    LaunchedEffect(groupInviteLink) {
+        if (groupInviteLink != null) {
+            groupLinkInput = groupInviteLink
+            groupOpen = true
+            tab = 0
+        }
+    }
     val context = LocalContext.current
     val rideRecorder = remember { RideRecorder.get(context) }
+    val groupRideController = remember { GroupRideController(context) }
+    var groupRide by remember { mutableStateOf(groupRideController.snapshot()) }
+    val groupWasActive = remember {
+        mutableStateOf(
+            groupRide.phase in setOf(
+                GroupConnectionPhase.CONNECTING,
+                GroupConnectionPhase.LIVE,
+                GroupConnectionPhase.RETRYING,
+            ),
+        )
+    }
+    DisposableEffect(groupRideController) {
+        onDispose { groupRideController.close() }
+    }
     val liveDashState = remember { LiveDashState(context) }
     val liveDashGps = remember { LiveDashGpsSource(context) }
     val callSource = remember { LiveDashCallSource(context) }
@@ -440,6 +492,7 @@ private fun MainNavigation(
     val historyRepository = remember { RideHistoryRepository(context) }
     val costRepository = remember { RideCostRepository(context) }
     val settingsStore = remember { LocalSettingsStore(context) }
+    val weatherRepository = remember { OpenMeteoWeatherRepository() }
     val dashRidePolicy = remember { DashRidePolicy() }
     val deviceNotice = remember { DeviceNoticeNotifier(context) }
     bikeConnectionController.autoReconnect = settingsStore.autoConnect()
@@ -452,6 +505,8 @@ private fun MainNavigation(
     var dashProtocolWasLive by remember { mutableStateOf(false) }
     var nearbyBikes by remember { mutableStateOf(emptyList<NearbyBikeWifi>()) }
     var music by remember { mutableStateOf(liveDashState.music()) }
+    var weatherStatus by remember { mutableStateOf(DashWeatherSnapshot()) }
+    var weatherLastTriedAt by remember { mutableStateOf(0L) }
     var deviceSnapshots by remember { mutableStateOf(deviceRepository.snapshots()) }
     var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedRideId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -510,10 +565,42 @@ private fun MainNavigation(
         }
         onDispose { liveDashGps.close() }
     }
-    LaunchedEffect(rideRecorder, activeRide) {
+    LaunchedEffect(rideRecorder, activeRide, locationAllowed) {
+        var weatherJob: Job? = null
         while (isActive) {
             val recordedRide = rideRecorder.snapshot()
             val dashGps = liveDashGps.snapshot()
+            groupRideController.updateGps(dashGps)
+            val currentGroupRide = groupRideController.snapshot()
+            val groupIsActive = currentGroupRide.phase in setOf(
+                GroupConnectionPhase.CONNECTING,
+                GroupConnectionPhase.LIVE,
+                GroupConnectionPhase.RETRYING,
+            )
+            if (groupIsActive && !rideRecorder.isActive() && locationAllowed &&
+                gpsIsOn(context) && rideRecorder.start()
+            ) {
+                RideService.start(context)
+                activeRide = true
+                onMessage("Ride recording started for the group ride")
+            } else if (groupWasActive.value && !groupIsActive && rideRecorder.isActive()) {
+                val result = rideRecorder.stop()
+                if (!rideRecorder.isActive()) {
+                    RideService.stop(context)
+                    activeRide = false
+                    historyVersion++
+                    onMessage(
+                        when (result) {
+                            RideStopResult.TOO_SHORT -> "Ride too short to save"
+                            RideStopResult.FAILED -> "The ride couldn't be saved"
+                            else -> "Group ride ended"
+                        },
+                    )
+                }
+            }
+            groupRideController.updateRide(rideRecorder.isActive())
+            groupWasActive.value = groupIsActive
+            groupRide = currentGroupRide
             liveRide = DashRideSnapshotPolicy.merge(
                 recordedRide,
                 dashGps,
@@ -546,6 +633,55 @@ private fun MainNavigation(
                 DashProtocolPhase.PICTURE_PARTIAL,
                 DashProtocolPhase.PICTURE_CONFIRMED,
             )
+            val rainEnabled = settingsStore.rainEnabled()
+            val weatherNow = System.currentTimeMillis()
+            if (!rainEnabled) {
+                weatherJob?.cancel()
+                weatherJob = null
+                weatherLastTriedAt = 0L
+                weatherStatus = DashWeatherSnapshot()
+            } else if (!locationAllowed) {
+                weatherJob?.cancel()
+                weatherJob = null
+                weatherStatus = DashWeatherSnapshot(RainForecastPhase.PERMISSION_DENIED)
+            } else if (activeRide && dashIsLive) {
+                val latitude = dashGps.latitude
+                val longitude = dashGps.longitude
+                if (!dashGps.ready || latitude == null || longitude == null) {
+                    if (weatherStatus.phase == RainForecastPhase.NOT_REQUESTED) {
+                        weatherStatus =
+                            DashWeatherSnapshot(RainForecastPhase.WAITING_FOR_LOCATION)
+                    }
+                } else if (weatherNow - weatherLastTriedAt >= WEATHER_REFRESH_MILLIS &&
+                    weatherJob?.isActive != true
+                ) {
+                    val previousForecast = weatherStatus
+                    weatherLastTriedAt = weatherNow
+                    weatherStatus = DashWeatherSnapshot(RainForecastPhase.LOADING)
+                    weatherJob = launch {
+                        val result = weatherRepository.fetch(latitude, longitude, weatherNow)
+                        val recentForecast = previousForecast.takeIf {
+                            it.phase == RainForecastPhase.FORECAST &&
+                                weatherNow - it.updatedAtMillis in 0L..WEATHER_RETAIN_MILLIS
+                        }
+                        weatherStatus = when (result) {
+                            is RainForecastResult.Available ->
+                                DashWeatherSnapshot(
+                                    phase = RainForecastPhase.FORECAST,
+                                    title = result.summary.headline,
+                                    subtitle = result.summary.line,
+                                    updatedAtMillis = result.atMillis,
+                                )
+                            RainForecastResult.NoInternet ->
+                                recentForecast
+                                    ?: DashWeatherSnapshot(RainForecastPhase.NO_INTERNET)
+                            RainForecastResult.NoForecast ->
+                                recentForecast
+                                    ?: DashWeatherSnapshot(RainForecastPhase.NO_FORECAST)
+                        }
+                    }
+                }
+            }
             when (
                 dashRidePolicy.update(
                     phase = dashProtocolState.phase,
@@ -611,7 +747,8 @@ private fun MainNavigation(
                 music,
                 settingsStore.units(),
                 dashInputController.snapshot(),
-                settingsStore.rainEnabled(),
+                rainEnabled,
+                DashWeatherCopy.forSnapshot(rainEnabled, weatherStatus, weatherNow),
             )
             delay(500L)
         }
@@ -784,6 +921,8 @@ private fun MainNavigation(
                     onOpenPlan = onOpenPlan,
                     onMessage = onMessage,
                     locationAllowed = locationAllowed,
+                    groupRide = groupRide,
+                    onOpenGroup = { groupOpen = true },
                 )
                 1 -> DashScreen(
                     connection = dashConnection,
@@ -995,6 +1134,168 @@ private fun MainNavigation(
                 )
             }
         }
+        if (groupOpen) {
+            GroupRideDialog(
+                snapshot = groupRide,
+                linkInput = groupLinkInput,
+                defaultRiderName = riderProfile.name,
+                locationAllowed = locationAllowed,
+                onLinkInput = { groupLinkInput = it },
+                onRequestLocation = onRequestLocation,
+                onDismiss = {
+                    groupOpen = false
+                    onConsumeGroupInvite()
+                },
+                onStart = { name, title ->
+                    val error = groupRideController.start(name, title)
+                    if (error != null) onMessage(error)
+                    else onMessage("Connecting to the group relay")
+                },
+                onJoin = { link, name ->
+                    val error = groupRideController.join(link, name)
+                    if (error != null) onMessage(error)
+                    else {
+                        groupLinkInput = link
+                        onConsumeGroupInvite()
+                        onMessage("Connecting to the group relay")
+                    }
+                },
+                onLeave = {
+                    groupRideController.leave()
+                    onMessage("Leaving the group ride")
+                },
+                onShare = { link -> shareGroupInvite(context, link, onMessage) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupRideDialog(
+    snapshot: GroupRideSnapshot,
+    linkInput: String,
+    defaultRiderName: String,
+    locationAllowed: Boolean,
+    onLinkInput: (String) -> Unit,
+    onRequestLocation: () -> Unit,
+    onDismiss: () -> Unit,
+    onStart: (String, String) -> Unit,
+    onJoin: (String, String) -> Unit,
+    onLeave: () -> Unit,
+    onShare: (String) -> Unit,
+) {
+    var riderName by rememberSaveable { mutableStateOf(defaultRiderName) }
+    var rideTitle by rememberSaveable { mutableStateOf("") }
+    val active = snapshot.phase in setOf(
+        GroupConnectionPhase.CONNECTING,
+        GroupConnectionPhase.LIVE,
+        GroupConnectionPhase.RETRYING,
+    )
+    val phaseLabel = when (snapshot.phase) {
+        GroupConnectionPhase.IDLE -> "No group ride"
+        GroupConnectionPhase.CONNECTING -> "Connecting"
+        GroupConnectionPhase.LIVE -> "Connected"
+        GroupConnectionPhase.RETRYING -> "Reconnecting"
+        GroupConnectionPhase.ENDED -> "Ended"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ride together") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("$phaseLabel · ${snapshot.message ?: "Group ride relay"}")
+                if (active || snapshot.phase == GroupConnectionPhase.ENDED) {
+                    snapshot.riderName?.let { Text("You: $it") }
+                    snapshot.rideTitle?.let { Text(it) }
+                    if (active && !snapshot.hasFreshLocation) {
+                        Text(
+                            "A fresh GPS place isn't available, so your location isn't being shared.",
+                            color = Color(0xFF9CA4B7),
+                        )
+                        if (!locationAllowed) {
+                            OutlinedButton(
+                                onClick = onRequestLocation,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Allow precise location")
+                            }
+                        }
+                    }
+                    snapshot.members.forEach { peer ->
+                        Text(
+                            "${peer.identity.name} · " +
+                                if (peer.place == null) "No location received"
+                                else "Location received",
+                            color = Color(0xFF9CA4B7),
+                        )
+                    }
+                    snapshot.inviteLink?.let { link ->
+                        TextButton(onClick = { onShare(link) }) {
+                            Text("Share group invite")
+                        }
+                    }
+                    if (active) {
+                        OutlinedButton(onClick = onLeave, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (snapshot.isLeader) "End group ride" else "Leave group ride")
+                        }
+                    }
+                }
+                if (!active) {
+                    TextField(
+                        value = riderName,
+                        onValueChange = { riderName = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Rider name") },
+                        singleLine = true,
+                    )
+                    TextField(
+                        value = rideTitle,
+                        onValueChange = { rideTitle = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Ride name (optional)") },
+                        singleLine = true,
+                    )
+                    Button(
+                        onClick = { onStart(riderName, rideTitle) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Start group ride")
+                    }
+                    TextField(
+                        value = linkInput,
+                        onValueChange = onLinkInput,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Group ride link") },
+                    )
+                    OutlinedButton(
+                        onClick = { onJoin(linkInput, riderName) },
+                        enabled = linkInput.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Join group ride")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+private fun shareGroupInvite(
+    context: Context,
+    link: String,
+    onMessage: (String) -> Unit,
+) {
+    try {
+        val intent = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, link)
+        context.startActivity(Intent.createChooser(intent, "Share group ride"))
+    } catch (_: ActivityNotFoundException) {
+        onMessage("No app can share this group invite")
     }
 }
 
@@ -1011,6 +1312,8 @@ private fun RideScreen(
     onOpenPlan: () -> Unit,
     onMessage: (String) -> Unit,
     locationAllowed: Boolean,
+    groupRide: GroupRideSnapshot,
+    onOpenGroup: () -> Unit,
 ) {
     ScreenList {
         BrandCard()
@@ -1078,9 +1381,14 @@ private fun RideScreen(
                 textAlign = TextAlign.Center,
             )
         }
-        ActionCard("Ride together", "Start a group ride or join one from a link") {
-            onMessage("Open a group ride link to join")
+        val groupStatus = when (groupRide.phase) {
+            GroupConnectionPhase.IDLE -> "Start a group ride or join one from a link"
+            GroupConnectionPhase.CONNECTING -> "Connecting to group relay"
+            GroupConnectionPhase.LIVE -> "Connected to group relay"
+            GroupConnectionPhase.RETRYING -> groupRide.message ?: "Reconnecting to group relay"
+            GroupConnectionPhase.ENDED -> groupRide.message ?: "Group ride ended"
         }
+        ActionCard("Ride together", groupStatus, onOpenGroup)
         ActionCard("Rain ahead", "Search a place: the dash shows each turn and the rain on the way") {
             onOpenPlan()
         }
@@ -2226,8 +2534,7 @@ private fun SettingsScreen(
         }
         ToggleCard(
             title = "Rain ahead",
-            subtitle = "The forecast around you, and along a planned ride. " +
-                "Forecast fetching is unavailable in this recreation.",
+            subtitle = "Around you while riding. Forecasts along a planned route aren't connected.",
             checked = rainEnabled,
         ) {
             rainEnabled = !rainEnabled
@@ -2235,8 +2542,7 @@ private fun SettingsScreen(
         }
         ToggleCard(
             title = "Warn on the dash",
-            subtitle = "\"Rain in 25 min\" before rain on your route. " +
-                "Route forecasts are unavailable in this recreation.",
+            subtitle = "Route warnings aren't connected in this recreation.",
             checked = rainWarnOnDash,
         ) {
             rainWarnOnDash = !rainWarnOnDash
@@ -2523,7 +2829,7 @@ private fun SafetyScreen(
             TextButton(onClick = onBack) { Text("Back") }
         }
         Text(
-            "Live crash detection and emergency dispatch are unavailable because the original motion and alarm state is not present.",
+            "Only the practice countdown is available. Motion-based fall detection, emergency-contact setup, and dispatch aren't connected.",
             color = Color(0xFF9CA4B7),
         )
         Text("Try countdown", style = MaterialTheme.typography.titleMedium)

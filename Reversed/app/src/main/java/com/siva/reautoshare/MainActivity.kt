@@ -17,6 +17,7 @@ import com.siva.reautoshare.ride.GpxRoute
 import com.siva.reautoshare.ride.GpxRouteStore
 import com.siva.reautoshare.data.RiderProfileStore
 import com.siva.reautoshare.platform.PaperReminders
+import com.siva.reautoshare.platform.GroupJoinLink
 import com.siva.reautoshare.profile.CrashPracticeStore
 import com.siva.reautoshare.profile.PaperDocument
 import com.siva.reautoshare.profile.PaperKind
@@ -27,10 +28,15 @@ import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
+private const val STATE_GROUP_REQUEST = "group_request"
+private const val STATE_GROUP_INVITE = "group_invite"
+
 class MainActivity : ComponentActivity() {
     private val importExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var externalMessage by mutableStateOf<String?>(null)
     private var profileRequest by mutableIntStateOf(0)
+    private var groupRequest by mutableIntStateOf(0)
+    private var groupInviteLink by mutableStateOf<String?>(null)
     private var riderProfile by mutableStateOf(RiderProfile())
     private var profileLoaded by mutableStateOf(false)
     private var profileLoadError by mutableStateOf<String?>(null)
@@ -46,6 +52,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (state != null) {
+            groupRequest = state.getInt(STATE_GROUP_REQUEST)
+            groupInviteLink = state.getString(STATE_GROUP_INVITE)
+        }
         routeStore = GpxRouteStore(File(filesDir, "routes"))
         riderProfileStore = RiderProfileStore(File(noBackupFilesDir, "profile"))
         selectedRouteWayIndex = routePreferences.getInt(KEY_ROUTE_WAY, -1).takeIf { it >= 0 }
@@ -54,6 +64,8 @@ class MainActivity : ComponentActivity() {
                 activity = this,
                 externalMessage = externalMessage,
                 profileRequest = profileRequest,
+                groupRequest = groupRequest,
+                groupInviteLink = groupInviteLink,
                 riderProfile = riderProfile,
                 profileLoaded = profileLoaded,
                 profileLoadError = profileLoadError,
@@ -92,6 +104,7 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 onClearImportedRoute = ::clearImportedRoute,
+                onConsumeGroupInvite = { groupInviteLink = null },
             )
         }
         importExecutor.execute {
@@ -140,10 +153,16 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(STATE_GROUP_REQUEST, groupRequest)
+        outState.putString(STATE_GROUP_INVITE, groupInviteLink)
+        super.onSaveInstanceState(outState)
+    }
+
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         when {
-            intent.getBooleanExtra("open_group", false) -> externalMessage = "Group ride"
+            intent.getBooleanExtra("open_group", false) -> groupRequest++
             intent.getBooleanExtra("open_devices", false) -> externalMessage = "Devices"
             intent.getBooleanExtra("open_profile", false) -> profileRequest++
             Intent.ACTION_SEND == intent.action -> handleSend(intent)
@@ -156,8 +175,10 @@ class MainActivity : ComponentActivity() {
         val stream = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         when {
             stream != null && intent.type != "text/plain" -> importGpx(stream)
-            text?.startsWith("reautoshare://join") == true ->
-                externalMessage = "Group ride link received"
+            GroupJoinLink.parse(text) != null -> {
+                groupInviteLink = text
+                groupRequest++
+            }
             text != null && intent.type?.startsWith("text/") == true ->
                 externalMessage = "Ride plan received"
         }
@@ -166,7 +187,14 @@ class MainActivity : ComponentActivity() {
     private fun handleView(uri: Uri?) {
         if (uri == null) return
         when (uri.scheme) {
-            "reautoshare" -> externalMessage = "Group ride link received"
+            "reautoshare" -> {
+                if (GroupJoinLink.parse(uri.toString()) != null) {
+                    groupInviteLink = uri.toString()
+                    groupRequest++
+                } else {
+                    externalMessage = "That isn't a group ride link"
+                }
+            }
             "content", "file" -> importGpx(uri)
         }
     }

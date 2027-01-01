@@ -383,8 +383,22 @@ cannot be opened.
 - **Crash safety:** `CrashAlert.tryCountdown` enters `AlarmKind.TRY`, and
   `CrashAlarm.COUNTDOWNS` supplies 20/30/45/60 seconds. The app now exposes a
   persisted, explicitly user-started practice countdown that sends nothing.
-  Original `MotionFeed`/`CrashAlert` detection state and configured emergency
-  contact actions are not recreated; no call or message is sent.
+  Live motion detection, crash settings/contact selection, and emergency
+  dispatch remain unimplemented; no call or message is sent.
+- **Group rides:** `JoinLink`, `GroupWire`, `Seal`, `GroupRide`, and the
+  WebSocket retry logic establish invite parsing, encrypted presence/leave/end
+  messages, relay retry, session restoration, and ride-recorder ownership.
+  The Ride tile now opens a start/join/status/leave/share flow, consumes
+  `reautoshare://join` and shared text links, and shares fresh GPS only when
+  available. Route-part sharing and group crash/wait messages remain absent;
+  the relay has not been exercised at runtime.
+- **Around-you weather:** `OpenMeteo.aroundQuery`, `RainWatch.checkAround`,
+  and the original Open-Meteo base URL establish rounded-coordinate forecast
+  requests and the separate hourly/15-minute fields. The app now fetches the
+  around-you forecast during an active ride with a live dash, refreshes every
+  15 minutes, retains it for 45 minutes, and renders the recovered forecast,
+  waiting, permission, network, and no-data states. Forecasts along a route
+  remain unconnected.
 - **Ride export:** `AppViewModel.gpxFile`, `shareRide`, `shareCosts`,
   `CostCsv`, and `ShareActions` establish local ride GPX and cost CSV sharing.
   The existing chooser/FileProvider paths are preserved; cost CSV now also
@@ -395,14 +409,14 @@ cannot be opened.
 
 ## Incomplete or not testable
 
-- Live crash detection and dispatch are blocked by the missing original
-  `MotionFeed`/`CrashAlert` owner and settings/contact integration.
+- Live crash detection and dispatch remain implementable source work; the
+  original `MotionFeed`, `CrashWatch`, `CrashAlert`, and `CrashAlarm` exist,
+  but their runtime state owner and settings/contact integration are not
+  recreated.
 - Route following, map tiles, and scenery-based share images/video remain
   unavailable because their service/runtime owners are not connected in this
-  recreation. Rain-on and warn-on-dash preferences now persist with the
-  source-backed defaults, and the dashboard shows the original off/empty
-  states; forecast fetching and `RainWatch` route/around state remain
-  unconnected, so no forecast is fabricated.
+  recreation. Around-you weather is implemented, but `RainWatch` route
+  forecasts and warnings are not.
 - Original Play licensing and app-protection components were not copied.
 - APK compilation and unit tests do not validate runtime permissions,
   notifications, storage encryption, Wi-Fi/dash communication, or hardware
