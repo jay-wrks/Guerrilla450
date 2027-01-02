@@ -112,6 +112,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.core.content.FileProvider
 import com.siva.reautoshare.data.LocalSettingsStore
 import com.siva.reautoshare.data.DASH_FRAME_RATE_CHOICES
+import com.siva.reautoshare.data.DASH_FRAME_SIZE_CHOICES
 import com.siva.reautoshare.data.DestinationHistoryStore
 import com.siva.reautoshare.data.RiderProfileStore
 import com.siva.reautoshare.platform.BluetoothWatcher
@@ -124,7 +125,6 @@ import com.siva.reautoshare.platform.DashProtocolClient
 import com.siva.reautoshare.platform.DashProtocolPhase
 import com.siva.reautoshare.platform.DashProtocolSnapshot
 import com.siva.reautoshare.platform.DashPictureTransferSnapshot
-import com.siva.reautoshare.platform.DASH_MAX_FRAME_RATE
 import com.siva.reautoshare.platform.DashSpeedDesign
 import com.siva.reautoshare.platform.DashSpeedColour
 import com.siva.reautoshare.platform.DashSpeedLook
@@ -675,7 +675,11 @@ private fun MainNavigation(
     var dashFrameRate by rememberSaveable {
         mutableIntStateOf(settingsStore.dashFramesPerSecond())
     }
+    var dashFrameSizeBytes by rememberSaveable {
+        mutableIntStateOf(settingsStore.dashFrameSizeBytes())
+    }
     val currentDashFrameRate by rememberUpdatedState(dashFrameRate)
+    val currentDashFrameSizeBytes by rememberUpdatedState(dashFrameSizeBytes)
     val weatherRepository = remember { OpenMeteoWeatherRepository() }
     val dashRidePolicy = remember { DashRidePolicy() }
     val deviceNotice = remember { DeviceNoticeNotifier(context) }
@@ -1128,15 +1132,24 @@ private fun MainNavigation(
         !DashKeepAliveService.isRunning &&
         dashProtocolState.phase in imageStreamPhases &&
         !localPreviewPictureFlowActive
-    LaunchedEffect(pictureFlowActive, dashProtocolSession, dashServiceOwned) {
+    LaunchedEffect(
+        pictureFlowActive,
+        dashProtocolSession,
+        dashServiceOwned,
+    ) {
         if (pictureFlowActive) {
             val encoder = runCatching {
                 DashPictureEncoder(
-                    picturesPerSecond = DASH_MAX_FRAME_RATE,
+                    picturesPerSecond = dashFrameRate,
+                    frameSizeBytes = dashFrameSizeBytes,
                     source = dashPictureSource::draw,
                     onEncoded = { frame ->
+                        if (!frame.codecConfig) {
+                            dashPictureSource.recordEncodedFrame(frame.data.size)
+                        }
                         dashProtocol.sendPicture(frame, dashProtocolSession)
                     },
+                    onBitRateAccepted = dashPictureSource::reportEncoderBitRate,
                 )
             }.getOrElse {
                 val message = "This phone can't make video the dash understands"
@@ -1156,6 +1169,10 @@ private fun MainNavigation(
                         ) {
                             break
                         }
+                        encoder.updateTarget(
+                            currentDashFrameRate,
+                            currentDashFrameSizeBytes,
+                        )
                         if (dashProtocol.snapshot().signedIn ||
                             dashConnection.protocolReady
                         ) {
@@ -1183,15 +1200,23 @@ private fun MainNavigation(
             }
         }
     }
-    LaunchedEffect(localPreviewPictureFlowActive, localPreviewProtocolSession) {
+    LaunchedEffect(
+        localPreviewPictureFlowActive,
+        localPreviewProtocolSession,
+    ) {
         if (localPreviewPictureFlowActive) {
             val encoder = runCatching {
                 DashPictureEncoder(
-                    picturesPerSecond = DASH_MAX_FRAME_RATE,
+                    picturesPerSecond = dashFrameRate,
+                    frameSizeBytes = dashFrameSizeBytes,
                     source = dashPictureSource::draw,
                     onEncoded = { frame ->
+                        if (!frame.codecConfig) {
+                            dashPictureSource.recordEncodedFrame(frame.data.size)
+                        }
                         localPreviewProtocol.sendPicture(frame, localPreviewProtocolSession)
                     },
+                    onBitRateAccepted = dashPictureSource::reportEncoderBitRate,
                 )
             }.getOrElse {
                 val message = "This phone can't make video the dash understands"
@@ -1211,6 +1236,10 @@ private fun MainNavigation(
                         ) {
                             break
                         }
+                        encoder.updateTarget(
+                            currentDashFrameRate,
+                            currentDashFrameSizeBytes,
+                        )
                         val now = System.nanoTime() / 1_000_000L
                         if (localPreviewProtocol.mayDrawPicture(now, localPreviewProtocolSession)) {
                             encoder.draw()
@@ -1632,9 +1661,14 @@ private fun MainNavigation(
                     else -> SettingsScreen(
                         settingsStore = settingsStore,
                         frameRate = dashFrameRate,
+                        frameSizeBytes = dashFrameSizeBytes,
                         onFrameRateChange = { frameRate ->
                             settingsStore.setDashFramesPerSecond(frameRate)
                             dashFrameRate = frameRate
+                        },
+                        onFrameSizeChange = { frameSizeBytes ->
+                            settingsStore.setDashFrameSizeBytes(frameSizeBytes)
+                            dashFrameSizeBytes = frameSizeBytes
                         },
                         onMessage = onMessage,
                         bikeConnection = bikeConnection,
@@ -2986,6 +3020,34 @@ private fun DashScreen(
     } else {
         localSimulator.framesPerSecond
     }
+    val activeEncoderBitRate = previewSource.activeEncoderBitRate()
+    val encodedOutputKilobytesPerSecond = previewSource.encodedOutputKilobytesPerSecond()
+    val currentStreamBytes by rememberUpdatedState(streamBytes)
+    var streamRateKilobytesPerSecond by remember { mutableStateOf(0f) }
+    val streamByteSamples = remember { ArrayDeque<Pair<Long, Long>>() }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            val now = System.nanoTime() / 1_000_000L
+            val bytes = currentStreamBytes
+            if (streamByteSamples.lastOrNull()?.second?.let { bytes < it } == true) {
+                streamByteSamples.clear()
+            }
+            streamByteSamples.addLast(now to bytes)
+            while (streamByteSamples.size > 2 &&
+                now - streamByteSamples.first().first > 3_000L
+            ) {
+                streamByteSamples.removeFirst()
+            }
+            val first = streamByteSamples.first()
+            val elapsedMillis = now - first.first
+            streamRateKilobytesPerSecond = if (elapsedMillis > 0L) {
+                (bytes - first.second) * 1_000f / elapsedMillis / 1_024f
+            } else {
+                0f
+            }
+            delay(500L)
+        }
+    }
     ScreenList {
         ActionCard(
             title = "Your dash",
@@ -3138,6 +3200,27 @@ private fun DashScreen(
                             formatTransferSize(streamBytes),
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                        Text(
+                            "${String.format(java.util.Locale.ROOT, "%.1f", streamRateKilobytesPerSecond)} KB/s",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            activeEncoderBitRate?.let { bitRate ->
+                                "AVC target request: ${
+                                    formatKilobytes(bitRate / 8_192f)
+                                }/s"
+                            } ?: "Encoder inactive",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "AVC output: ${
+                                formatKilobytes(encodedOutputKilobytesPerSecond)
+                            }/s",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -3166,12 +3249,11 @@ private fun DashScreen(
     }
 }
 
-private fun formatTransferSize(bytes: Long): String = when {
-    bytes < 1_024L -> "$bytes B"
-    bytes < 1_048_576L ->
-        "${String.format(java.util.Locale.ROOT, "%.1f", bytes / 1_024f)} KB"
-    else ->
-        "${String.format(java.util.Locale.ROOT, "%.1f", bytes / 1_048_576f)} MB"
+private fun formatTransferSize(bytes: Long): String = formatKilobytes(bytes / 1_024f)
+
+private fun formatKilobytes(kilobytes: Float): String {
+    val pattern = if (kilobytes % 1f == 0f) "%.0f" else "%.1f"
+    return "${String.format(java.util.Locale.ROOT, pattern, kilobytes)} KB"
 }
 
 @Composable
@@ -3881,7 +3963,9 @@ private fun shareCostsFile(
 private fun SettingsScreen(
     settingsStore: LocalSettingsStore,
     frameRate: Int,
+    frameSizeBytes: Int,
     onFrameRateChange: (Int) -> Unit,
+    onFrameSizeChange: (Int) -> Unit,
     onMessage: (String) -> Unit,
     bikeConnection: BikeConnectionSnapshot,
     dashConnected: Boolean,
@@ -3911,6 +3995,7 @@ private fun SettingsScreen(
     var speedDesign by remember { mutableStateOf(settingsStore.speedDesign()) }
     var speedPagesOpen by rememberSaveable { mutableStateOf(false) }
     var frameRateMenuOpen by rememberSaveable { mutableStateOf(false) }
+    var frameSizeMenuOpen by rememberSaveable { mutableStateOf(false) }
     val openBikeSetup = {
         selectedBike = null
         bikeSetupOpen = true
@@ -4013,6 +4098,42 @@ private fun SettingsScreen(
                                 onClick = {
                                     onFrameRateChange(option)
                                     frameRateMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Dash frame size target", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Average encoder target · lower sizes may reduce image quality",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Box {
+                    OutlinedButton(onClick = { frameSizeMenuOpen = true }) {
+                        Text(formatKilobytes(frameSizeBytes / 1_024f))
+                    }
+                    DropdownMenu(
+                        expanded = frameSizeMenuOpen,
+                        onDismissRequest = { frameSizeMenuOpen = false },
+                    ) {
+                        DASH_FRAME_SIZE_CHOICES.forEach { option ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text("${formatKilobytes(option / 1_024f)}/frame")
+                                },
+                                onClick = {
+                                    onFrameSizeChange(option)
+                                    frameSizeMenuOpen = false
                                 },
                             )
                         }

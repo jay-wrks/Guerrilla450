@@ -8,6 +8,7 @@ import com.siva.reautoshare.platform.DashSpeedSky
 import com.siva.reautoshare.platform.DashSpeedTop
 
 val DASH_FRAME_RATE_CHOICES: List<Int> = (1..30).toList() + listOf(40, 45, 60)
+val DASH_FRAME_SIZE_CHOICES: List<Int> = listOf(200, 400, 500, 1_024, 2_048)
 
 /** Local subset of Settings whose defaults and labels are visible in the recovered UI. */
 class LocalSettingsStore(context: Context) {
@@ -26,6 +27,11 @@ class LocalSettingsStore(context: Context) {
     fun dashFramesPerSecond(): Int {
         val value = preferences.getInt(KEY_DASH_FRAME_RATE, DEFAULT_DASH_FRAME_RATE)
         return value.takeIf { it in DASH_FRAME_RATE_CHOICES } ?: DEFAULT_DASH_FRAME_RATE
+    }
+
+    fun dashFrameSizeBytes(): Int {
+        val value = preferences.getInt(KEY_DASH_FRAME_SIZE_BYTES, DEFAULT_DASH_FRAME_SIZE_BYTES)
+        return value.takeIf { it in DASH_FRAME_SIZE_CHOICES } ?: DEFAULT_DASH_FRAME_SIZE_BYTES
     }
 
     fun rainEnabled(): Boolean = preferences.getBoolean(KEY_RAIN_ON, false)
@@ -94,6 +100,13 @@ class LocalSettingsStore(context: Context) {
         preferences.edit().putInt(KEY_DASH_FRAME_RATE, value).apply()
     }
 
+    fun setDashFrameSizeBytes(value: Int) {
+        require(value in DASH_FRAME_SIZE_CHOICES) {
+            "Unsupported dash frame size: $value"
+        }
+        preferences.edit().putInt(KEY_DASH_FRAME_SIZE_BYTES, value).apply()
+    }
+
     fun setRainEnabled(value: Boolean) {
         preferences.edit().putBoolean(KEY_RAIN_ON, value).apply()
     }
@@ -136,6 +149,7 @@ class LocalSettingsStore(context: Context) {
         const val KEY_AUTO_CONNECT = "auto_connect"
         const val KEY_DASH_ENABLED = "dash_enabled"
         const val KEY_DASH_FRAME_RATE = "dash_frame_rate"
+        const val KEY_DASH_FRAME_SIZE_BYTES = "dash_frame_size_bytes"
         const val KEY_RAIN_ON = "rain_on"
         const val KEY_RAIN_WARN = "rain_warn_on_dash"
         const val KEY_BIKE = "bike_name"
@@ -152,6 +166,7 @@ class LocalSettingsStore(context: Context) {
         const val KEY_STOP_AFTER = "stop_after_minutes"
         const val DEFAULT_STOP_AFTER = 10
         const val DEFAULT_DASH_FRAME_RATE = 4
+        const val DEFAULT_DASH_FRAME_SIZE_BYTES = 512
         val STOP_AFTER_CHOICES = setOf(10, 30, 60, 120)
     }
 }

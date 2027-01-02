@@ -23,7 +23,6 @@ import androidx.core.content.ContextCompat
 import com.siva.reautoshare.MainActivity
 import com.siva.reautoshare.R
 import com.siva.reautoshare.data.LocalSettingsStore
-import com.siva.reautoshare.platform.DASH_MAX_FRAME_RATE
 import com.siva.reautoshare.platform.DASH_PICTURE_INTERVAL_MILLIS
 import com.siva.reautoshare.platform.DashPictureEncoder
 import com.siva.reautoshare.platform.DashProtocolPhase
@@ -54,6 +53,8 @@ class DashKeepAliveService : Service() {
     private var pictureJob: Job? = null
     private var encoder: DashPictureEncoder? = null
     private var encoderSession = Long.MIN_VALUE
+    private var encoderFrameRate = 0
+    private var encoderFrameSizeBytes = 0
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotificationText: String? = null
     private var gpsUnavailable = false
@@ -282,13 +283,22 @@ class DashKeepAliveService : Service() {
     private fun drawPictureIfReady(session: DashSessionRuntime) {
         val protocol = session.dashProtocol
         val sessionId = protocol.sessionId()
+        val frameRate = session.settingsStore.dashFramesPerSecond()
+        val frameSizeBytes = session.settingsStore.dashFrameSizeBytes()
         if (encoder == null || encoderSession != sessionId) {
             closeEncoder()
             encoder = try {
                 DashPictureEncoder(
-                    picturesPerSecond = DASH_MAX_FRAME_RATE,
+                    picturesPerSecond = frameRate,
+                    frameSizeBytes = frameSizeBytes,
                     source = session.dashPictureSource::draw,
-                    onEncoded = { frame -> protocol.sendPicture(frame, sessionId) },
+                    onEncoded = { frame ->
+                        if (!frame.codecConfig) {
+                            session.dashPictureSource.recordEncodedFrame(frame.data.size)
+                        }
+                        protocol.sendPicture(frame, sessionId)
+                    },
+                    onBitRateAccepted = session.dashPictureSource::reportEncoderBitRate,
                 )
             } catch (exception: RuntimeException) {
                 if (protocol.pictureFailed(
@@ -301,10 +311,19 @@ class DashKeepAliveService : Service() {
                 null
             }
             encoderSession = sessionId
+            encoderFrameRate = frameRate
+            encoderFrameSizeBytes = frameSizeBytes
         }
         val now = System.nanoTime() / 1_000_000L
         if (encoder != null && protocol.mayDrawPicture(now, sessionId)) {
             try {
+                if (encoderFrameRate != frameRate ||
+                    encoderFrameSizeBytes != frameSizeBytes
+                ) {
+                    encoder?.updateTarget(frameRate, frameSizeBytes)
+                    encoderFrameRate = frameRate
+                    encoderFrameSizeBytes = frameSizeBytes
+                }
                 encoder?.draw()
                 protocol.markPictureDrawn(now, sessionId)
             } catch (exception: IllegalStateException) {
@@ -319,6 +338,8 @@ class DashKeepAliveService : Service() {
         encoder?.close()
         encoder = null
         encoderSession = Long.MIN_VALUE
+        encoderFrameRate = 0
+        encoderFrameSizeBytes = 0
     }
 
     private fun stopScreenShareIfYouTubeWasLeft(session: DashSessionRuntime, now: Long) {

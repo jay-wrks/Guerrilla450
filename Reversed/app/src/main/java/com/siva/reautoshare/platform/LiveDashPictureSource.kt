@@ -55,6 +55,8 @@ class LiveDashPictureSource(context: Context) {
     private val mapRenderer = OpenFreeMapDashRenderer(context.applicationContext)
     private val speedHistoryLock = Any()
     private val speedHistory = ArrayDeque<SpeedSample>()
+    private val encodedFrameSamples = ArrayDeque<Pair<Long, Long>>()
+    private var encodedBytesTotal = 0L
     private var lastSpeedSampleAtMillis = 0L
     private var lastSpeedFixMillis = Long.MIN_VALUE
     private var roadAtMillis = 0L
@@ -83,6 +85,8 @@ class LiveDashPictureSource(context: Context) {
     private var state = State()
     @Volatile
     private var screenMirror: ScreenMirror? = null
+    @Volatile
+    private var activeEncoderBitRate: Int? = null
     private var shownSpeed = 0f
     private var shownFocus = Float.NaN
 
@@ -142,6 +146,39 @@ class LiveDashPictureSource(context: Context) {
         state = state.copy(display = display)
     }
 
+    internal fun reportEncoderBitRate(bitRate: Int?) {
+        activeEncoderBitRate = bitRate
+    }
+
+    fun activeEncoderBitRate(): Int? = activeEncoderBitRate
+
+    @Synchronized
+    fun recordEncodedFrame(sizeBytes: Int) {
+        if (sizeBytes <= 0) return
+        val now = System.nanoTime() / 1_000_000L
+        encodedBytesTotal += sizeBytes
+        encodedFrameSamples.addLast(now to encodedBytesTotal)
+        while (encodedFrameSamples.size > 2 &&
+            now - encodedFrameSamples.first().first > 3_000L
+        ) {
+            encodedFrameSamples.removeFirst()
+        }
+    }
+
+    @Synchronized
+    fun encodedOutputKilobytesPerSecond(): Float {
+        val now = System.nanoTime() / 1_000_000L
+        while (encodedFrameSamples.size > 2 &&
+            now - encodedFrameSamples.first().first > 3_000L
+        ) {
+            encodedFrameSamples.removeFirst()
+        }
+        val first = encodedFrameSamples.firstOrNull() ?: return 0f
+        val elapsed = now - first.first
+        if (elapsed <= 0L || now - encodedFrameSamples.last().first > 1_500L) return 0f
+        return (encodedBytesTotal - first.second) * 1_000f / elapsed / 1_024f
+    }
+
     internal fun attachScreenMirror(mirror: ScreenMirror) {
         screenMirror = mirror
     }
@@ -178,20 +215,11 @@ class LiveDashPictureSource(context: Context) {
         val selected = menuRing[Math.floorMod(focus, menuRing.size)]
         val accent = accent(selected)
         val paint = paint()
-        val accentStart = (accent and 0x00ffffff) or 0x40000000
-        paint.shader = RadialGradient(
-            263f,
-            300f,
-            300f,
-            accentStart,
-            accent,
-            Shader.TileMode.CLAMP,
-        )
+        paint.color = accent
         val backgroundSave = canvas.save()
         canvas.clipRect(0f, 0f, 526f, 300f)
         canvas.drawCircle(263f, 300f, 300f, paint)
         canvas.restoreToCount(backgroundSave)
-        paint.shader = null
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f
         paint.color = -14275507

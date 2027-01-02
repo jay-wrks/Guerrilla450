@@ -2,11 +2,20 @@ package com.siva.reautoshare.platform
 
 import android.media.MediaCodec
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DashPictureEncoderTest {
+    @Test
+    fun bitrateScalesBySelectedFrameSizeAndRate() {
+        assertEquals(6_400, dashPictureBitRate(4, 200))
+        assertEquals(16_000, dashPictureBitRate(4, 500))
+        assertEquals(32_768, dashPictureBitRate(4, 1_024))
+        assertEquals(491_520, dashPictureBitRate(30, 2_048))
+    }
+
     @Test
     fun onlyKeyFramesAreReportedAsFullPictures() {
         assertTrue(isFullDashPicture(MediaCodec.BUFFER_FLAG_KEY_FRAME))
