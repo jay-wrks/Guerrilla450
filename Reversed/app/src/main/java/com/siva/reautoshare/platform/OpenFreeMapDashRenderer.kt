@@ -151,8 +151,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
             )
             val position = floatArrayOf(projectedPosition.first, projectedPosition.second)
             rotateScreenPoint(position, bearing, viewportWidth / 2f, mapCenterY)
-            perspective?.mapPoints(position)
-            drawNavigationPosition(canvas, position[0], position[1])
+            drawNavigationPosition(canvas, position[0], position[1], perspective)
             route?.let {
                 drawUpcomingTurnRibbon(
                     canvas,
@@ -494,7 +493,12 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         canvas.drawPath(arrow, fill)
     }
 
-    private fun drawNavigationPosition(canvas: Canvas, x: Float, y: Float) {
+    private fun drawNavigationPosition(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        perspective: Matrix?,
+    ) {
         val arrow = Path().apply {
             moveTo(x, y - 19f)
             quadTo(x - 1f, y - 19f, x - 2f, y - 16f)
@@ -508,6 +512,16 @@ internal class OpenFreeMapDashRenderer(context: Context) {
             quadTo(x + 1f, y - 19f, x, y - 19f)
             close()
         }
+        val groundShape = Matrix().apply {
+            setScale(
+                NAVIGATION_ARROW_WIDTH_SCALE,
+                NAVIGATION_ARROW_DEPTH_SCALE,
+                x,
+                y,
+            )
+        }
+        arrow.transform(groundShape)
+        if (perspective != null) arrow.transform(perspective)
         fill.color = POSITION_FILL
         canvas.drawPath(arrow, fill)
         stroke.color = Color.WHITE
@@ -1158,6 +1172,8 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         const val TURN_RIBBON_TANGENT_METERS = 6.0
         const val TURN_RIBBON_HEIGHT = 23f
         const val TURN_RIBBON_RADIUS = 5f
+        const val NAVIGATION_ARROW_WIDTH_SCALE = 1.5f
+        const val NAVIGATION_ARROW_DEPTH_SCALE = 0.7f
         const val TURN_RIBBON_TEXT_SIZE = 12f
         const val TURN_RIBBON_ICON_SPACE = 29f
         const val TURN_RIBBON_MIN_WIDTH = 90f
