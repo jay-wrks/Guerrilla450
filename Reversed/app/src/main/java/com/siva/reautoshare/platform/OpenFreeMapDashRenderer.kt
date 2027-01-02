@@ -582,43 +582,75 @@ internal class OpenFreeMapDashRenderer(context: Context) {
     }
 
     private fun drawRibbonTurnArrow(canvas: Canvas, instruction: String, x: Float, y: Float) {
+        val isUturn = "u-turn" in instruction || "u turn" in instruction
+        val isLeft = "left" in instruction
+        if (!isUturn && !isLeft && "right" !in instruction) return
+        val modifier = when {
+            "keep" in instruction -> "keep"
+            "slight" in instruction -> "slight"
+            "sharp" in instruction -> "sharp"
+            else -> "normal"
+        }
         val arrow = Path().apply {
-            when {
-                "u-turn" in instruction || "u turn" in instruction -> {
-                    moveTo(x + 4f, y + 6f)
-                    lineTo(x + 4f, y - 1f)
-                    quadTo(x + 4f, y - 5f, x, y - 5f)
-                    lineTo(x - 3f, y - 5f)
-                    moveTo(x - 6f, y - 2f)
-                    lineTo(x - 3f, y - 5f)
-                    lineTo(x, y - 2f)
+            if (isUturn) {
+                moveTo(x + 4f, y + 6f)
+                lineTo(x + 4f, y - 1f)
+                quadTo(x + 4f, y - 5f, x, y - 5f)
+                lineTo(x - 3f, y - 5f)
+                moveTo(x - 6f, y - 2f)
+                lineTo(x - 3f, y - 5f)
+                lineTo(x, y - 2f)
+            } else {
+                when (modifier) {
+                    "keep" -> {
+                        moveTo(x, y + 6f)
+                        lineTo(x, y - 6f)
+                        moveTo(x, y - 1f)
+                        lineTo(x + 3f, y - 4f)
+                        lineTo(x + 5f, y - 4f)
+                        moveTo(x + 2f, y - 7f)
+                        lineTo(x + 5f, y - 4f)
+                        lineTo(x + 2f, y - 1f)
+                    }
+                    "slight" -> {
+                        moveTo(x, y + 6f)
+                        lineTo(x, y + 1f)
+                        quadTo(x, y - 1f, x + 2f, y - 2f)
+                        lineTo(x + 4f, y - 4f)
+                        moveTo(x + 2f, y - 7f)
+                        lineTo(x + 5f, y - 5f)
+                        lineTo(x + 5f, y - 2f)
+                    }
+                    "sharp" -> {
+                        moveTo(x, y + 6f)
+                        lineTo(x, y - 1f)
+                        lineTo(x + 3f, y - 1f)
+                        lineTo(x + 3f, y + 1f)
+                        lineTo(x + 5f, y + 1f)
+                        moveTo(x + 2f, y - 2f)
+                        lineTo(x + 5f, y + 1f)
+                        lineTo(x + 2f, y + 4f)
+                    }
+                    else -> {
+                        moveTo(x, y + 6f)
+                        lineTo(x, y - 1f)
+                        quadTo(x, y - 3f, x + 2f, y - 3f)
+                        lineTo(x + 4f, y - 3f)
+                        moveTo(x + 1f, y - 6f)
+                        lineTo(x + 4f, y - 3f)
+                        lineTo(x + 1f, y)
+                    }
                 }
-                "left" in instruction -> {
-                    moveTo(x + 4f, y + 6f)
-                    lineTo(x + 4f, y - 1f)
-                    quadTo(x + 4f, y - 3f, x + 2f, y - 3f)
-                    lineTo(x - 3f, y - 3f)
-                    moveTo(x - 6f, y - 6f)
-                    lineTo(x - 3f, y - 3f)
-                    lineTo(x, y - 6f)
-                }
-                "right" in instruction -> {
-                    moveTo(x - 4f, y + 6f)
-                    lineTo(x - 4f, y - 1f)
-                    quadTo(x - 4f, y - 3f, x - 2f, y - 3f)
-                    lineTo(x + 3f, y - 3f)
-                    moveTo(x, y - 6f)
-                    lineTo(x + 3f, y - 3f)
-                    lineTo(x, y)
-                }
-                else -> return
             }
         }
         stroke.color = Color.WHITE
         stroke.strokeWidth = 2f
         stroke.strokeCap = Paint.Cap.ROUND
         stroke.strokeJoin = Paint.Join.ROUND
+        val saveCount = canvas.save()
+        if (!isUturn && isLeft) canvas.scale(-1f, 1f, x, y)
         canvas.drawPath(arrow, stroke)
+        canvas.restoreToCount(saveCount)
     }
 
     private fun drawCaption(
