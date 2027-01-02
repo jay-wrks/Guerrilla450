@@ -5,19 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.app.AppOpsManager
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.os.PowerManager
-import android.os.Process
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.siva.reautoshare.MainActivity
@@ -32,7 +26,6 @@ import com.siva.reautoshare.platform.DashWeatherCopy
 import com.siva.reautoshare.platform.DashRideSnapshotPolicy
 import com.siva.reautoshare.platform.DashDisplayView
 import com.siva.reautoshare.platform.DashInputSnapshot
-import com.siva.reautoshare.platform.MusicListener
 import com.siva.reautoshare.ride.GpxRouteProgressTracker
 import com.siva.reautoshare.ride.PlannedNavigation
 import com.siva.reautoshare.ride.formatRideDistance
@@ -56,13 +49,10 @@ class DashKeepAliveService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotificationText: String? = null
     private var gpsUnavailable = false
-    private var screenShareLastCheckAt = 0L
-    private var screenShareAwaySince = 0L
-    private var youtubeMovingSince = 0L
-    private var youtubeSlowSince = 0L
-    private var youtubeLockedBySpeed = false
-    private var youtubePauseSent = false
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private var videoMovingSince = 0L
+    private var videoSlowSince = 0L
+    private var videoLockedBySpeed = false
+    private var videoPauseSent = false
 
     override fun onCreate() {
         super.onCreate()
@@ -72,13 +62,12 @@ class DashKeepAliveService : Service() {
                 CHANNEL_ID,
                 "Bike dash",
                 NotificationManager.IMPORTANCE_LOW,
-            ).apply { description = "Keeps navigation, music and YouTube available on your dash" },
+            ).apply { description = "Keeps navigation, music and video available on your dash" },
         )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val screenShareRequest = intent?.action == ACTION_SHARE_SCREEN
-        startForegroundCompat(screenShareRequest || runtime?.screenMirror?.isActive == true)
+        startForegroundCompat()
         if (intent?.action == ACTION_STOP) {
             stopSession()
             stopSelf(startId)
@@ -113,40 +102,7 @@ class DashKeepAliveService : Service() {
         when (intent?.action) {
             ACTION_MAP -> selectView(DashDisplayView.MAP)
             ACTION_MUSIC -> selectView(DashDisplayView.MUSIC)
-            ACTION_YOUTUBE -> selectView(DashDisplayView.YOUTUBE)
-            ACTION_SHARE_SCREEN -> {
-                val session = checkNotNull(runtime)
-                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
-                val consent = if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
-                }
-                if (consent == null ||
-                    !session.screenMirror.start(resultCode, consent) {
-                        mainHandler.post {
-                            if (isRunning) {
-                                startForegroundCompat(false)
-                                refreshNotification()
-                            }
-                        }
-                    }
-                ) {
-                    startForegroundCompat(false)
-                    Log.e(
-                        TAG,
-                        session.screenMirror.errorMessage ?: "Screen sharing could not start",
-                    )
-                } else {
-                    session.dashInputController.selectView(DashDisplayView.YOUTUBE)
-                    session.dashPictureSource.updateDisplay(session.dashInputController.snapshot())
-                }
-            }
-            ACTION_STOP_SCREEN_SHARE -> {
-                runtime?.screenMirror?.stop()
-                startForegroundCompat(false)
-            }
+            ACTION_VIDEO -> selectView(DashDisplayView.YOUTUBE)
         }
         isRunning = true
         refreshNotification()
@@ -202,14 +158,13 @@ class DashKeepAliveService : Service() {
                     else -> it.nextTurn(progress.alongMeters, session.settingsStore.units())
                 }
             }
-            val display = applyYoutubeSpeedLock(
+            val display = applyVideoSpeedLock(
                 session,
                 ride.gps,
                 ride.speedAvailable,
                 ride.speedMetersPerSecond,
                 now,
             )
-            stopScreenShareIfYouTubeWasLeft(session, now)
             val arrival = if (progress != null && progress.offRouteMeters <= 60.0) {
                 navigation?.arrivalText(
                     progress.alongMeters,
@@ -335,49 +290,7 @@ class DashKeepAliveService : Service() {
         encoderFrameRate = 0
     }
 
-    private fun stopScreenShareIfYouTubeWasLeft(session: DashSessionRuntime, now: Long) {
-        if (!session.screenMirror.isActive) {
-            screenShareAwaySince = 0L
-            screenShareLastCheckAt = 0L
-            return
-        }
-        if (now - screenShareLastCheckAt < 1_000L) return
-        screenShareLastCheckAt = now
-        val appOps = getSystemService(AppOpsManager::class.java)
-        if (appOps.checkOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                packageName,
-            ) != AppOpsManager.MODE_ALLOWED
-        ) {
-            return
-        }
-        val events = getSystemService(UsageStatsManager::class.java)
-            .queryEvents(now - 10_000L, now)
-        val event = UsageEvents.Event()
-        var foregroundPackage: String? = null
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> foregroundPackage = event.packageName
-                UsageEvents.Event.ACTIVITY_PAUSED -> {
-                    if (foregroundPackage == event.packageName) foregroundPackage = null
-                }
-            }
-        }
-        if (foregroundPackage == "com.google.android.youtube" || foregroundPackage == null) {
-            screenShareAwaySince = 0L
-            return
-        }
-        if (screenShareAwaySince == 0L) screenShareAwaySince = now
-        if (now - screenShareAwaySince >= 3_000L) {
-            session.screenMirror.stop()
-            screenShareAwaySince = 0L
-            Log.i(TAG, "Stopped screen sharing after leaving YouTube")
-        }
-    }
-
-    private fun applyYoutubeSpeedLock(
+    private fun applyVideoSpeedLock(
         session: DashSessionRuntime,
         hasGps: Boolean,
         hasSpeed: Boolean,
@@ -388,60 +301,57 @@ class DashKeepAliveService : Service() {
         if (!hasGps || !hasSpeed) return display
         val moving = speedMetersPerSecond >= 10f / 3.6f
         if (moving) {
-            youtubeSlowSince = 0L
+            videoSlowSince = 0L
             if (display.view == DashDisplayView.YOUTUBE) {
-                if (!youtubePauseSent) {
-                    if (!MusicListener.sendVideo(3)) {
-                        Log.w(TAG, "YouTube could not be paused while the bike is moving")
-                    }
-                    youtubePauseSent = true
+                if (!videoPauseSent) {
+                    session.localVideoSource.pausePlayback()
+                    videoPauseSent = true
                 }
-                if (youtubeMovingSince == 0L) youtubeMovingSince = now
-                if (now - youtubeMovingSince >= 3_000L) {
+                if (videoMovingSince == 0L) videoMovingSince = now
+                if (now - videoMovingSince >= 3_000L) {
                     session.dashInputController.selectView(DashDisplayView.HOME)
-                    youtubeLockedBySpeed = true
-                    youtubePauseSent = false
+                    videoLockedBySpeed = true
+                    videoPauseSent = false
                     display = session.dashInputController.snapshot()
                 }
             } else {
-                youtubeMovingSince = 0L
-                youtubePauseSent = false
-                if (youtubeLockedBySpeed && display.view != DashDisplayView.HOME) {
-                    youtubeLockedBySpeed = false
+                videoMovingSince = 0L
+                videoPauseSent = false
+                if (videoLockedBySpeed && display.view != DashDisplayView.HOME) {
+                    videoLockedBySpeed = false
+                    session.localVideoSource.resumePlayback()
                 }
             }
         } else {
-            youtubeMovingSince = 0L
-            youtubePauseSent = false
-            if (youtubeLockedBySpeed) {
+            videoMovingSince = 0L
+            if (videoPauseSent) session.localVideoSource.resumePlayback()
+            videoPauseSent = false
+            if (videoLockedBySpeed) {
                 if (display.view != DashDisplayView.HOME) {
-                    youtubeLockedBySpeed = false
-                    youtubeSlowSince = 0L
+                    videoLockedBySpeed = false
+                    videoSlowSince = 0L
                 } else if (speedMetersPerSecond < 0.833f) {
-                    if (youtubeSlowSince == 0L) youtubeSlowSince = now
-                    if (now - youtubeSlowSince >= 3_000L) {
+                    if (videoSlowSince == 0L) videoSlowSince = now
+                    if (now - videoSlowSince >= 3_000L) {
+                        session.localVideoSource.resumePlayback()
                         session.dashInputController.selectView(DashDisplayView.YOUTUBE)
-                        youtubeLockedBySpeed = false
-                        youtubeSlowSince = 0L
+                        videoLockedBySpeed = false
+                        videoSlowSince = 0L
                         display = session.dashInputController.snapshot()
                     }
                 } else {
-                    youtubeSlowSince = 0L
+                    videoSlowSince = 0L
                 }
             }
         }
         return display
     }
 
-    private fun startForegroundCompat(screenShareActive: Boolean) {
+    private fun startForegroundCompat() {
         val notification = notification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+            val foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            if (screenShareActive) {
-                foregroundTypes = foregroundTypes or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            }
             startForeground(
                 NOTIFICATION_ID,
                 notification,
@@ -462,9 +372,7 @@ class DashKeepAliveService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val view = runtime?.dashInputController?.snapshot()?.view
-        val text = if (runtime?.screenMirror?.isActive == true) {
-            "Sharing your phone screen with the dash"
-        } else if (gpsUnavailable) {
+        val text = if (gpsUnavailable) {
             "GPS unavailable · Navigation guidance may be limited"
         } else view?.let { "Showing ${viewLabel(it)} · Tap a view to switch" }
             ?: "Keeping your connected bike dash active"
@@ -477,10 +385,7 @@ class DashKeepAliveService : Service() {
             .setOnlyAlertOnce(true)
         builder.addAction(action("Maps", ACTION_MAP, 1))
         builder.addAction(action("Music", ACTION_MUSIC, 2))
-        builder.addAction(action("YouTube", ACTION_YOUTUBE, 3))
-        if (runtime?.screenMirror?.isActive == true) {
-            builder.addAction(action("Stop sharing", ACTION_STOP_SCREEN_SHARE, 5))
-        }
+        builder.addAction(action("Video", ACTION_VIDEO, 3))
         builder.addAction(action("Disconnect", ACTION_STOP, 4))
         return builder.build()
     }
@@ -498,11 +403,7 @@ class DashKeepAliveService : Service() {
         ).build()
 
     private fun refreshNotification() {
-        val text = if (runtime?.screenMirror?.isActive == true) {
-            "Sharing your phone screen"
-        } else {
-            runtime?.dashInputController?.snapshot()?.view?.let(::viewLabel) ?: "Connecting"
-        }
+        val text = runtime?.dashInputController?.snapshot()?.view?.let(::viewLabel) ?: "Connecting"
         if (text == lastNotificationText) return
         lastNotificationText = text
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
@@ -523,7 +424,6 @@ class DashKeepAliveService : Service() {
         pictureJob = null
         closeEncoder()
         runtime?.let { session ->
-            session.screenMirror.stop()
             session.dashProtocol.onDashButton = null
             session.dashProtocol.stop()
             session.bikeConnectionController.disconnect()
@@ -544,7 +444,7 @@ class DashKeepAliveService : Service() {
     private fun viewLabel(view: DashDisplayView): String = when (view) {
         DashDisplayView.MAP -> "Maps"
         DashDisplayView.MUSIC -> "Music"
-        DashDisplayView.YOUTUBE -> "YouTube"
+        DashDisplayView.YOUTUBE -> "Video"
         else -> "Dash"
     }
 
@@ -555,13 +455,8 @@ class DashKeepAliveService : Service() {
         private const val ACTION_START = "com.siva.reautoshare.action.START_DASH"
         private const val ACTION_MAP = "com.siva.reautoshare.action.DASH_MAP"
         private const val ACTION_MUSIC = "com.siva.reautoshare.action.DASH_MUSIC"
-        private const val ACTION_YOUTUBE = "com.siva.reautoshare.action.DASH_YOUTUBE"
-        private const val ACTION_SHARE_SCREEN = "com.siva.reautoshare.action.SHARE_SCREEN"
-        private const val ACTION_STOP_SCREEN_SHARE =
-            "com.siva.reautoshare.action.STOP_SCREEN_SHARE"
+        private const val ACTION_VIDEO = "com.siva.reautoshare.action.DASH_VIDEO"
         private const val ACTION_STOP = "com.siva.reautoshare.action.STOP_DASH"
-        private const val EXTRA_RESULT_CODE = "screen_share_result_code"
-        private const val EXTRA_RESULT_DATA = "screen_share_result_data"
 
         private val PICTURE_PHASES = setOf(
             DashProtocolPhase.PICTURE_OPEN,
@@ -607,48 +502,11 @@ class DashKeepAliveService : Service() {
             context.stopService(Intent(context, DashKeepAliveService::class.java))
         }
 
-        fun startScreenShare(context: Context, resultCode: Int, consent: Intent): Boolean {
-            if (!LocalSettingsStore(context).dashEnabled()) return false
-            if (context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) !=
-                    PackageManager.PERMISSION_GRANTED &&
-                context.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) !=
-                    PackageManager.PERMISSION_GRANTED
-            ) {
-                Log.e(TAG, "Location permission is required for screen sharing with the dash")
-                return false
-            }
-            return try {
-                ContextCompat.startForegroundService(
-                    context,
-                    Intent(context, DashKeepAliveService::class.java)
-                        .setAction(ACTION_SHARE_SCREEN)
-                        .putExtra(EXTRA_RESULT_CODE, resultCode)
-                        .putExtra(EXTRA_RESULT_DATA, consent),
-                )
-                true
-            } catch (exception: IllegalStateException) {
-                Log.e(TAG, "Android refused to start screen sharing", exception)
-                false
-            } catch (exception: SecurityException) {
-                Log.e(TAG, "Android denied screen sharing service permissions", exception)
-                false
-            }
-        }
-
-        fun stopScreenShare(context: Context) {
-            if (isRunning) {
-                context.startService(
-                    Intent(context, DashKeepAliveService::class.java)
-                        .setAction(ACTION_STOP_SCREEN_SHARE),
-                )
-            }
-        }
-
         fun selectView(context: Context, view: DashDisplayView) {
             val action = when (view) {
                 DashDisplayView.MAP -> ACTION_MAP
                 DashDisplayView.MUSIC -> ACTION_MUSIC
-                DashDisplayView.YOUTUBE -> ACTION_YOUTUBE
+                DashDisplayView.YOUTUBE -> ACTION_VIDEO
                 else -> return
             }
             context.startService(Intent(context, DashKeepAliveService::class.java).setAction(action))

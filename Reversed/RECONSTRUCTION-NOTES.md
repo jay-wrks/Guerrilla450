@@ -16,32 +16,21 @@
 - `ANDROID-RECONSTRUCTION.txt` reports 212 failed method reconstructions and
   167 diagnostics. `jadx-report.json` reports zero inconsistent methods.
 
-## YouTube screen sharing
+## Local dash video
 
-- Added `platform/ScreenMirror.kt`, which obtains `MediaProjection` only from
-  Android's user-approved result, downscales the captured display, and exposes
-  the latest frame to the dash renderer.
-- The Preview action **Share screen and open YouTube** starts the
-  `DashKeepAliveService` with the `mediaProjection` foreground-service type,
-  selects the YouTube dash view, and opens YouTube. A stop action is available
-  both in Preview and in the service notification.
-- `LiveDashPictureSource` renders the captured image instead of the media
-  thumbnail while sharing. Portrait captures are cropped to the top 16:9 area,
-  following the original `ScreenFit.video` behavior; metadata/artwork remains
-  the fallback when no frame is available.
-- The original speed lock is represented: at GPS speed of 10 km/h or more the
-  video is paused, hidden, and the dash returns to its menu after three
-  seconds. It returns to YouTube after remaining below walking pace for three
-  seconds. With Android Usage Access granted, sharing stops three seconds
-  after leaving YouTube; without it, the user must stop sharing manually.
-- Android's system consent is required each time, and screen-off playback
-  remains subject to YouTube Premium/Picture-in-Picture. On a connected phone,
-  I approved single-app capture for YouTube, opened and played a public test
-  video, and confirmed Android's projection and foreground notification stayed
-  active. The dash renderer still showed metadata fallback, and the diagnostic
-  log never reported its first captured frame. Therefore the app-to-renderer
-  capture path is not verified and appears incomplete; no physical bike was
-  connected. The debug build and unit tests pass.
+- The **Video** tab uses Android's document picker and retains read access to
+  the selected local URI. Its preview draws the selected video inside the dash
+  artwork, so the preview shows the same fit as the outgoing picture.
+- Drag and pinch gestures persist scale and position. Reset fit restores the
+  initial centered fit.
+- `LocalDashVideoSource` decodes scaled frames with `MediaMetadataRetriever`.
+  Dash playback advances at up to four frames per second and only advances
+  while the dash's Video view is active; the existing H.264 picture encoder
+  carries the composed frames. This does not transmit audio.
+- MediaProjection, screen-capture consent, and Usage Access are not used by
+  this video flow. On-device testing confirmed the Video tab and document
+  picker, but video decoding and delivery to a physical motorcycle dash remain
+  unverified. Format support depends on the device decoder.
 
 ## Completed
 
@@ -53,9 +42,9 @@
   `reautoshare://join` links, and `open_group`, `open_devices`, and
   `open_profile` extras; `open_profile` now opens the profile destination.
 - Replaced the custom-view shell with a Compose root in
-  `ReAutoShareApp.kt`. The primary navigation is streamlined to two tabs:
-  `Preview` (Maps, Music, and YouTube dash views) and `Destination` (search or
-  import a route). First-open motorcycle selection remains available.
+  `ReAutoShareApp.kt`. The primary navigation contains Preview, Destination,
+  Video, and Settings. The dash menu contains Maps, Music, and Video.
+  First-open motorcycle selection remains available.
 - Added a route destination flow with place search, motorcycle route
   calculation, GPX import, and route guidance. Selecting a destination returns
   to Preview; opening Maps there displays the selected route. Place search is
@@ -358,7 +347,7 @@ if output stalls after starting.
   current outgoing Canvas scene, display received packet/frame counts, and
   send left/select/right/back input codes through the simulated protocol.
   Starting the simulator disconnects the app's current bike Wi-Fi session.
-- **Implemented:** the menu opens on Music, with Maps on its left and YouTube
+- **Implemented:** the menu opens on Music, with Maps on its left and Video
   on its right; focus changes animate through interpolation on the dash's
   250 ms picture interval, and dash-button input refreshes the displayed scene
   immediately instead of waiting for the periodic dashboard poll. The menu's
@@ -509,7 +498,7 @@ reconnect stops safely when the sealed password cannot be opened.
 
 - A foreground `DashKeepAliveService` now owns the shared bike/protocol/GPS
   session and video encoder while connected, survives dismissal of the app
-  activity, and exposes Maps/Music/YouTube switching plus disconnect in its
+  activity, and exposes Maps/Music/Video switching plus disconnect in its
   notification. Location and notification permissions are required. The
   physical bike and task-removal flow were not available for runtime
   validation; Android force-stop/device shutdown still stop the service, and
@@ -570,7 +559,7 @@ authoritative.
 - A selected GPX way now feeds both Ride and dash state. Local progress and
   nearest-route distance follow `Route.locate`'s bounded search and 300 m
   whole-route fallback; no turn instructions are inferred from GPX geometry.
-- Music and YouTube pictures now use current media-session artwork, the
+- Music pictures now use current media-session artwork, the
   original metadata-key fallback order and 160/256 px bounds. Last-played art
   is saved as `last_song.png` and rendered with the recovered circular or
   16:9 crop. TRAIL left/right inputs now return to SPEED as in `DashMenu`.

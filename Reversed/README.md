@@ -33,7 +33,8 @@ rewrite it for another SDK location.
 
 ## Local dash preview
 
-The app opens on **Preview** and has a second **Destination** tab. The Preview
+The app opens on **Preview** and has **Destination**, **Video**, and **Settings**
+tabs. The Preview
 screen always shows the dash connection status. While no dash is connected it
 automatically starts a local loopback dash session and streams encoded frames
 at the dash frame rate; controller buttons use that protocol too. Frames use
@@ -49,9 +50,9 @@ stream. Higher rates can increase phone, network, and dash workload. The
 outgoing Canvas scene is not decoded from RTP/H.264.
 Choose **Destination** to select a route; the app returns
 to **Preview** when the route is ready. The menu opens with Music selected,
-with Maps on the left and YouTube on the right, and animates focus changes.
+with Maps on the left and Video on the right, and animates focus changes.
 The menu uses the supplied background and holder artwork for Maps, Music, and
-YouTube, and Oxanium at weight 600; the font's OFL license is included in
+Video, and Oxanium at weight 600; the font's OFL license is included in
 `app/src/main/assets/OFL-Oxanium.txt`. Each menu symbol is centered in the
 upper portion of its holder, with its name centered below; the focused holder
 grows while remaining centered.
@@ -82,34 +83,26 @@ enabled), the app starts an ongoing foreground service that retains navigation
 and GPS after the app UI is dismissed. The selected route is restored in Preview
 when the app is reopened; when a bike is connected, the service also retains its
 connection and dash-picture stream. Its
-notification can switch the dash between Maps, Music, and YouTube, or
+notification can switch the dash between Maps, Music, and Video, or
 disconnect the bike. Allow location and notification permissions for this
 behavior; a foreground-service notification is subject to Android notification
 settings. Android force-stop and device shutdown stop the service, and
 process-death recovery of the selected route is not implemented. Continuous GPS
 and Wi-Fi use battery.
 
-## YouTube screen sharing
+## Local dash video
 
-On Preview, choose **Share screen and open YouTube** and approve Android's
-screen-capture prompt. The dash foreground service then captures the phone
-screen with `MediaProjection`; the YouTube view uses the captured picture when
-available and falls back to media metadata/artwork otherwise. Portrait screens
-are cropped to the top 16:9 video area, matching the original app's layout.
-Stop sharing from Preview or the ongoing notification. The video is hidden
-when GPS speed reaches 10 km/h; the app pauses YouTube and returns to the dash
-menu after three seconds, then reopens YouTube after remaining below walking
-pace for three seconds.
-
-When Android's Usage Access is enabled for REAutoShare, screen sharing stops
-three seconds after leaving YouTube. Without Usage Access, stop sharing
-manually before opening another app. Screen capture requires the user's
-system-level consent each time, and playback with the phone screen off still
-depends on YouTube's own Premium/Picture-in-Picture behavior. On-device testing
-confirmed the Android projection session and YouTube playback, but the dash
-renderer remained on metadata fallback and the app did not log receipt of a
-captured frame. The capture-to-renderer path is not verified and appears
-incomplete; delivery to a physical motorcycle dash was not tested.
+Open **Video** and choose a local file. The tab previews it inside the same dash
+artwork and frame aperture used for the outgoing dash view. Drag to reposition
+and pinch to zoom; **Reset fit** restores the original fit. The selected URI and
+fit adjustments are saved locally. When **Video** is selected on the dash, the
+app decodes and scales video frames to the dash canvas and sends them through
+the existing dash picture encoder, capped at four source frames per second.
+Video frames are not advanced or sent while another dash view is selected.
+This path does not use screen sharing or MediaProjection. It sends picture
+frames only, not the video's audio. Supported formats depend on Android's
+media decoder. Testing confirmed the Video tab and document picker on a phone;
+video decoding and delivery to a physical motorcycle dash remain unverified.
 
 ## Evidence and scope
 
@@ -127,12 +120,10 @@ ride-history and cost screens are no longer reachable from navigation, and
 ride-derived dash readouts are removed. Existing local ride files are left
 untouched but are no longer shown or updated. The root navigation is implemented
 with Jetpack Compose in `app/src/main/java/com/siva/reautoshare/`, based on
-the recovered Compose root and screen names. Account, map, Bluetooth, media
-projection delivery, notification listener, accessibility, network, and motorcycle
-telemetry behavior require runtime/backend and hardware validation and are
-explicitly not claimed here. The consented MediaProjection service starts, but
-captured-frame delivery to the renderer and to a physical dash remains
-unverified.
+the recovered Compose root and screen names. Account, map, Bluetooth,
+notification listener, accessibility, network, motorcycle telemetry, and
+local-video delivery to a physical dash require runtime/backend or hardware
+validation and are explicitly not claimed here.
 
 Rider and motorcycle fields and paper images are stored locally using the
 recovered Android Keystore AES/GCM profile format. Paper expiry and

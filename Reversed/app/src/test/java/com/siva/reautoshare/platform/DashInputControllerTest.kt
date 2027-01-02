@@ -180,14 +180,14 @@ class DashInputControllerTest {
     }
 
     @Test
-    fun unavailableYoutubeSessionIsReportedOnTheYoutubeView() {
+    fun unavailableVideoSessionIsReportedOnTheVideoView() {
         val controller = controller(sendVideoKey = { false })
         openView(controller, ringIndex = 2)
 
         controller.hear(5)
 
         assertEquals(
-            "YouTube can't perform that control",
+            "Video can't perform that control",
             controller.snapshot().activeControlMessage(1_000L),
         )
     }

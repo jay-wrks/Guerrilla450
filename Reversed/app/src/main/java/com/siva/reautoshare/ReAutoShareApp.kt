@@ -7,7 +7,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -73,12 +72,14 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -120,6 +121,7 @@ import com.siva.reautoshare.platform.BikeConnectionController
 import com.siva.reautoshare.platform.BikeConnectionSnapshot
 import com.siva.reautoshare.platform.shouldReconnectSavedBike
 import com.siva.reautoshare.platform.DashInputController
+import com.siva.reautoshare.platform.DashVideoTransform
 import com.siva.reautoshare.platform.DashDisplayView
 import com.siva.reautoshare.platform.DashSessionRuntimeHolder
 import com.siva.reautoshare.platform.DashProtocolClient
@@ -237,7 +239,7 @@ private val ReAutoShareTypography = androidx.compose.material3.Typography(
     labelLarge = TextStyle(fontWeight = FontWeight.SemiBold),
 )
 
-private val tabs = listOf("Preview", "Destination", "Settings")
+private val tabs = listOf("Preview", "Destination", "Video", "Settings")
 private val motorcycles = listOf("Himalayan 450", "Guerrilla 450", "Bear 650")
 
 @Composable
@@ -346,30 +348,6 @@ fun ReAutoShareApp(
             else "Allow notifications to receive paper reminders",
         )
     }
-    val screenShareConsent = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val consent = result.data
-        if (result.resultCode != Activity.RESULT_OK || consent == null) {
-            onMessage("Screen sharing wasn't allowed")
-        } else if (!DashKeepAliveService.startScreenShare(
-                context,
-                result.resultCode,
-                consent,
-            )
-        ) {
-            onMessage("Android couldn't start screen sharing")
-        } else {
-            try {
-                context.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com")),
-                )
-            } catch (exception: ActivityNotFoundException) {
-                Log.e("ReAutoShareApp", "No app can open YouTube", exception)
-                onMessage("No app could open YouTube")
-            }
-        }
-    }
     val pickGpx = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -407,16 +385,6 @@ fun ReAutoShareApp(
                     plannedNavigation = plannedNavigation,
                     liveDashGps = liveDashGps,
                     currentGps = currentGps,
-                    onStartYoutubeShare = {
-                        if (!sessionRuntime.settingsStore.dashEnabled()) {
-                            onMessage("Turn on Your dash before sharing YouTube")
-                        } else {
-                            val manager = context.getSystemService(
-                                MediaProjectionManager::class.java,
-                            )
-                            screenShareConsent.launch(manager.createScreenCaptureIntent())
-                        }
-                    },
                     onStopNavigation = {
                         plannedNavigation = null
                         sessionRuntime.plannedNavigation = null
@@ -557,7 +525,6 @@ private fun MainNavigation(
     plannedNavigation: PlannedNavigation?,
     liveDashGps: LiveDashGpsSource,
     currentGps: LiveDashGpsSnapshot,
-    onStartYoutubeShare: () -> Unit,
     onStopNavigation: () -> Unit,
     onMessage: (String) -> Unit,
     onSaveProfile: (RiderProfile) -> Unit,
@@ -590,6 +557,36 @@ private fun MainNavigation(
     var safetyOpen by rememberSaveable { mutableStateOf(false) }
     var groupOpen by rememberSaveable { mutableStateOf(false) }
     var groupLinkInput by rememberSaveable { mutableStateOf("") }
+    val context = LocalContext.current
+    val videoPreferences = remember(context) {
+        context.getSharedPreferences("selected_dash_video", Context.MODE_PRIVATE)
+    }
+    var selectedVideo by rememberSaveable {
+        mutableStateOf(
+            videoPreferences
+                .getString("selected_video_uri", null)
+                ?: context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                    .getString("selected_video_uri", null),
+        )
+    }
+    val pickVideo = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                selectedVideo = uri.toString()
+                videoPreferences
+                    .edit().putString("selected_video_uri", selectedVideo).apply()
+            } catch (exception: SecurityException) {
+                Log.e("ReAutoShareApp", "Could not retain access to selected video", exception)
+                onMessage("Access to the selected video could not be saved")
+            }
+        }
+    }
     LaunchedEffect(profileRequest) {
         if (profileRequest > 0) {
             profileOpen = true
@@ -610,7 +607,6 @@ private fun MainNavigation(
             tab = 0
         }
     }
-    val context = LocalContext.current
     val sessionRuntime = remember { DashSessionRuntimeHolder.get(context) }
     val groupRideController = remember { GroupRideController(context) }
     var groupRide by remember { mutableStateOf(groupRideController.snapshot()) }
@@ -627,18 +623,48 @@ private fun MainNavigation(
     val dashInputController = sessionRuntime.dashInputController
     val dashPictureSource = sessionRuntime.dashPictureSource
     val dashInputScope = rememberCoroutineScope()
-    var screenSharing by remember {
-        mutableStateOf(sessionRuntime.screenMirror.isActive)
+    var videoZoom by rememberSaveable {
+        mutableFloatStateOf(videoPreferences.getFloat("video_zoom", 1f).coerceIn(1f, 4f))
     }
-    var screenShareError by remember {
-        mutableStateOf(sessionRuntime.screenMirror.errorMessage)
+    var videoPanX by rememberSaveable {
+        mutableFloatStateOf(videoPreferences.getFloat("video_pan_x", 0f))
     }
-    LaunchedEffect(sessionRuntime.screenMirror) {
-        while (isActive) {
-            screenSharing = sessionRuntime.screenMirror.isActive
-            screenShareError = sessionRuntime.screenMirror.errorMessage
-            delay(500L)
+    var videoPanY by rememberSaveable {
+        mutableFloatStateOf(videoPreferences.getFloat("video_pan_y", 0f))
+    }
+    var videoRevision by remember { mutableIntStateOf(0) }
+    var videoLoadError by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(selectedVideo) {
+        val uri = selectedVideo?.let(Uri::parse)
+        if (uri == null) {
+            withContext(Dispatchers.IO) { sessionRuntime.localVideoSource.clear() }
+            videoLoadError = null
+        } else {
+            videoPreferences.edit().putString("selected_video_uri", selectedVideo).apply()
+            videoLoadError = null
+            val error = withContext(Dispatchers.IO) {
+                sessionRuntime.localVideoSource.select(uri)
+            }
+            if (error != null) {
+                withContext(Dispatchers.IO) { sessionRuntime.localVideoSource.clear() }
+                videoLoadError = error
+                onMessage("Video preview unavailable: $error")
+            }
         }
+        videoRevision++
+    }
+    LaunchedEffect(videoZoom, videoPanX, videoPanY) {
+        val transform = DashVideoTransform(
+            scale = videoZoom,
+            panX = videoPanX,
+            panY = videoPanY,
+        )
+        sessionRuntime.localVideoSource.updateTransform(transform)
+        videoPreferences.edit()
+            .putFloat("video_zoom", videoZoom)
+            .putFloat("video_pan_x", videoPanX)
+            .putFloat("video_pan_y", videoPanY)
+            .apply()
     }
     dashProtocol.onDashButton = { code ->
         dashInputController.hear(code)
@@ -1209,6 +1235,7 @@ private fun MainNavigation(
                                 imageVector = when (index) {
                                     0 -> Icons.Filled.Explore
                                     1 -> Icons.Filled.Place
+                                    2 -> Icons.Filled.VideoLibrary
                                     else -> Icons.Filled.Settings
                                 },
                                 contentDescription = null,
@@ -1222,7 +1249,7 @@ private fun MainNavigation(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            if (tab == 2) {
+            if (tab == 3) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 10.dp),
                 ) {
@@ -1241,7 +1268,8 @@ private fun MainNavigation(
             val contentTab = when (tab) {
                 0 -> 1
                 1 -> 5
-                2 -> 6
+                2 -> 7
+                3 -> 6
                 else -> tab
             }
             AnimatedContent(
@@ -1279,10 +1307,6 @@ private fun MainNavigation(
                     },
                     onToggleDash = { if (dashEnabled) stopDash() else startDash() },
                     bikePictureTransfer = bikePictureTransfer,
-                    screenSharing = screenSharing,
-                    screenShareError = screenShareError,
-                    onStartYoutubeShare = onStartYoutubeShare,
-                    onStopYoutubeShare = { DashKeepAliveService.stopScreenShare(context) },
                 )
                 2 -> if (selectedDevice == null) {
                     DevicesScreen(
@@ -1372,6 +1396,24 @@ private fun MainNavigation(
                     },
                     onStopNavigation = onStopNavigation,
                     onRequestLocation = onRequestLocation,
+                )
+                7 -> VideoScreen(
+                    hasVideo = selectedVideo != null && videoLoadError == null,
+                    loadError = videoLoadError,
+                    previewSource = dashPictureSource,
+                    videoRevision = videoRevision,
+                    zoom = videoZoom,
+                    panX = videoPanX,
+                    panY = videoPanY,
+                    onTransformChange = { zoom, panX, panY ->
+                        videoZoom = zoom
+                        videoPanX = panX
+                        videoPanY = panY
+                        sessionRuntime.localVideoSource.updateTransform(
+                            DashVideoTransform(zoom, panX, panY),
+                        )
+                    },
+                    onChooseVideo = { pickVideo.launch(arrayOf("video/*")) },
                 )
                 else -> when {
                     profileOpen -> RiderProfileScreen(
@@ -1810,6 +1852,78 @@ private fun greeting(): String {
         hour in 12..16 -> "Good afternoon"
         hour in 17..21 -> "Good evening"
         else -> "Ride safe"
+    }
+}
+
+@Composable
+private fun VideoScreen(
+    hasVideo: Boolean,
+    loadError: String?,
+    previewSource: LiveDashPictureSource,
+    videoRevision: Int,
+    zoom: Float,
+    panX: Float,
+    panY: Float,
+    onTransformChange: (Float, Float, Float) -> Unit,
+    onChooseVideo: () -> Unit,
+) {
+    val latestZoom by rememberUpdatedState(zoom)
+    val latestPanX by rememberUpdatedState(panX)
+    val latestPanY by rememberUpdatedState(panY)
+    val latestTransformChange by rememberUpdatedState(onTransformChange)
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("VIDEO", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+        Text("Fit video to your dash", style = MaterialTheme.typography.headlineLarge)
+        Canvas(
+            Modifier.fillMaxWidth()
+                .aspectRatio(526f / 300f)
+                .clip(RoundedCornerShape(18.dp))
+                .pointerInput(videoRevision) {
+                    detectTransformGestures { _, pan, zoomChange, _ ->
+                        val nextZoom = (latestZoom * zoomChange).coerceIn(1f, 4f)
+                        val maxPan = (nextZoom - 1f) / 2f
+                        latestTransformChange(
+                            nextZoom,
+                            (latestPanX + pan.x / size.width).coerceIn(-maxPan, maxPan),
+                            (latestPanY + pan.y / size.height).coerceIn(-maxPan, maxPan),
+                        )
+                    }
+                },
+        ) {
+            previewSource.drawVideoPreview(
+                drawContext.canvas.nativeCanvas,
+                DashVideoTransform(zoom, panX, panY),
+            )
+        }
+        Text(
+            when {
+                loadError != null -> loadError
+                hasVideo -> "Drag to move · Pinch to zoom. This preview matches the dash layout."
+                else -> "Choose a video to preview it inside the dash frame."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = onChooseVideo, modifier = Modifier.weight(1f)) {
+                Text(if (hasVideo) "Choose another" else "Choose video")
+            }
+            OutlinedButton(
+                onClick = { onTransformChange(1f, 0f, 0f) },
+                enabled = hasVideo && (zoom != 1f || panX != 0f || panY != 0f),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Reset fit")
+            }
+        }
+        Text(
+            "The dash sends up to 4 video frames per second only while its Video view is open.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 
@@ -2672,10 +2786,6 @@ private fun DashScreen(
     onOpenDestination: () -> Unit,
     onToggleDash: () -> Unit,
     bikePictureTransfer: DashPictureTransferSnapshot,
-    screenSharing: Boolean,
-    screenShareError: String?,
-    onStartYoutubeShare: () -> Unit,
-    onStopYoutubeShare: () -> Unit,
 ) {
     val connectionText = if (!dashEnabled) {
         "Off · tap to enable"
@@ -2795,42 +2905,6 @@ private fun DashScreen(
             },
             onClick = onToggleDash,
         )
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("YouTube screen sharing", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    when {
-                        screenSharing ->
-                            "Your phone screen is being sent to the dash. Without Usage Access, stop sharing before leaving YouTube."
-                        screenShareError != null -> screenShareError
-                        !dashEnabled -> "Turn on Your dash before sharing a YouTube video."
-                        else ->
-                            "Android will ask before sharing. Keep the phone upright with the video at the top, or use full screen. Without Usage Access, stop sharing before switching apps."
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (screenSharing) {
-                    OutlinedButton(
-                        onClick = onStopYoutubeShare,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Stop sharing")
-                    }
-                } else {
-                    Button(
-                        onClick = onStartYoutubeShare,
-                        enabled = dashEnabled,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Share screen and open YouTube")
-                    }
-                }
-            }
-        }
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 Modifier.fillMaxWidth().padding(16.dp),

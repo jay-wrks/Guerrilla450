@@ -93,10 +93,11 @@ class DashInputController internal constructor(
         calls: DashCallActions,
         testSound: DeviceTestSound,
         checkDevices: () -> Boolean,
+        sendVideoKey: (Int) -> Boolean = { false },
     ) : this(
         musicKeyAction = { MusicListener.sendKey(context.applicationContext, it) },
         adjustVolume = { MusicListener.adjustVolume(context.applicationContext, it) },
-        sendVideoKey = { MusicListener.sendVideo(it) },
+        sendVideoKey = sendVideoKey,
         callActions = calls,
         playTestSound = testSound::play,
         checkDevices = checkDevices,
@@ -244,7 +245,7 @@ class DashInputController internal constructor(
             DashDisplayView.MAP -> moveMap(before, button)
             DashDisplayView.WEATHER -> moveWeather(before, button)
             DashDisplayView.MUSIC -> moveMusic(before, button)
-            DashDisplayView.YOUTUBE -> moveYoutube(before, button)
+            DashDisplayView.YOUTUBE -> moveVideo(before, button)
             DashDisplayView.CALLS -> moveCalls(before, button)
             DashDisplayView.DEVICES -> moveDevices(before, button)
         }
@@ -288,7 +289,7 @@ class DashInputController internal constructor(
         }
     }
 
-    private fun moveYoutube(before: DashInputSnapshot, button: Button) {
+    private fun moveVideo(before: DashInputSnapshot, button: Button) {
         val key = when (button) {
             Button.LEFT -> MUSIC_PREVIOUS
             Button.RIGHT -> MUSIC_NEXT
@@ -302,7 +303,7 @@ class DashInputController internal constructor(
             )
         } else {
             current = before.copy(
-                controlMessage = "YouTube can't perform that control",
+                controlMessage = "Video can't perform that control",
                 controlMessageAtMillis = clock(),
             )
         }

@@ -12,7 +12,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission
         android:name="android.permission.BLUETOOTH"
@@ -25,7 +24,6 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <application
@@ -112,7 +110,7 @@
         <service
             android:name=".service.DashKeepAliveService"
             android:exported="false"
-            android:foregroundServiceType="location|connectedDevice|mediaProjection" />
+            android:foregroundServiceType="location|connectedDevice" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="com.siva.reautoshare.files"

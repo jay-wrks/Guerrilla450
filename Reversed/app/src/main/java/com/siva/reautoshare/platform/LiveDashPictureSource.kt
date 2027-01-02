@@ -131,7 +131,7 @@ class LiveDashPictureSource(context: Context) {
     @Volatile
     private var state = State()
     @Volatile
-    private var screenMirror: ScreenMirror? = null
+    private var localVideoSource: LocalDashVideoSource? = null
     @Volatile
     private var activeEncoderBitRate: Int? = null
     private var shownSpeed = 0f
@@ -150,6 +150,11 @@ class LiveDashPictureSource(context: Context) {
         navigationGuidance: String? = null,
         navigationArrival: String? = null,
     ) {
+        if (state.display.view == DashDisplayView.YOUTUBE &&
+            display.view != DashDisplayView.YOUTUBE
+        ) {
+            localVideoSource?.stopDashPlayback()
+        }
         val now = SystemClock.elapsedRealtime()
         updateRoadMotion(liveRide, now)
         val history = synchronized(speedHistoryLock) {
@@ -190,6 +195,11 @@ class LiveDashPictureSource(context: Context) {
     }
 
     internal fun updateDisplay(display: DashInputSnapshot) {
+        if (state.display.view == DashDisplayView.YOUTUBE &&
+            display.view != DashDisplayView.YOUTUBE
+        ) {
+            localVideoSource?.stopDashPlayback()
+        }
         state = state.copy(display = display)
     }
 
@@ -226,8 +236,24 @@ class LiveDashPictureSource(context: Context) {
         return (encodedBytesTotal - first.second) * 1_000f / elapsed / 1_024f
     }
 
-    internal fun attachScreenMirror(mirror: ScreenMirror) {
-        screenMirror = mirror
+    internal fun attachLocalVideoSource(source: LocalDashVideoSource) {
+        localVideoSource = source
+    }
+
+    fun drawVideoPreview(canvas: Canvas, transform: DashVideoTransform? = null) {
+        val save = canvas.save()
+        val scaleX = canvas.width / 526f
+        val scaleY = canvas.height / 300f
+        canvas.scale(scaleX, scaleY)
+        canvas.drawColor(Color.rgb(5, 6, 13))
+        canvas.drawBitmap(
+            dashBackground,
+            null,
+            dashBackgroundDestination,
+            dashBackgroundPaint,
+        )
+        drawVideoFrame(canvas, advance = false, transform = transform)
+        canvas.restoreToCount(save)
     }
 
     fun draw(canvas: Canvas) {
@@ -243,14 +269,7 @@ class LiveDashPictureSource(context: Context) {
         canvas.clipPath(frameClip)
         try {
             if (current.display.view == DashDisplayView.YOUTUBE) {
-                val mirror = screenMirror
-                if (mirror == null) {
-                    drawYoutube(canvas, current.music, current.display, null, current.liveRide)
-                } else {
-                    mirror.withFrame { frame ->
-                        drawYoutube(canvas, current.music, current.display, frame, current.liveRide)
-                    }
-                }
+                drawVideoFrame(canvas, advance = true)
                 return
             }
             when (current.display.view) {
@@ -259,13 +278,7 @@ class LiveDashPictureSource(context: Context) {
                 DashDisplayView.MAP -> drawMap(canvas, current)
                 DashDisplayView.WEATHER -> drawWeather(canvas, current.weather)
                 DashDisplayView.MUSIC -> drawMusic(canvas, current.music, current.display)
-                DashDisplayView.YOUTUBE -> drawYoutube(
-                    canvas,
-                    current.music,
-                    current.display,
-                    null,
-                    current.liveRide,
-                )
+                DashDisplayView.YOUTUBE -> drawVideoFrame(canvas, advance = true)
                 DashDisplayView.CALLS -> drawCalls(canvas, current.display)
                 DashDisplayView.DEVICES -> drawDevices(canvas, current.display)
             }
@@ -1532,139 +1545,26 @@ class LiveDashPictureSource(context: Context) {
         drawText(canvas, "Weather: Open-Meteo.com", 254f, 12f, -7432261)
     }
 
-    private fun drawYoutube(
+    private fun drawVideoFrame(
         canvas: Canvas,
-        music: MusicSnapshot,
-        display: DashInputSnapshot,
-        screenFrame: ScreenMirrorFrame?,
-        liveRide: LiveRideSnapshot,
+        advance: Boolean,
+        transform: DashVideoTransform? = null,
     ) {
-        val controlMessage = display.activeControlMessage(SystemClock.elapsedRealtime())
-        val moving = liveRide.gps &&
-            liveRide.speedAvailable &&
-            liveRide.speedMetersPerSecond >= (10f / 3.6f)
-        if (!music.listenerAllowed && screenFrame == null) {
-            drawText(canvas, "YouTube", 160f, 32f, -657409, outlined = true)
-            drawText(canvas, "Allow it in REAutoShare", 190f, 19f, -4932390)
-            drawText(canvas, "on your phone", 214f, 19f, -4932390)
+        val source = localVideoSource
+        if (source == null || source.selectedUri() == null) {
+            drawText(canvas, "Video", 160f, 32f, -657409, outlined = true)
+            drawText(canvas, "Choose a video on your phone", 190f, 19f, -4932390)
             return
         }
-        val title = music.youtubeTitle
-        if (title.isNullOrBlank() && screenFrame == null) {
-            drawText(canvas, "YouTube", 160f, 32f, -657409, outlined = true)
-            drawText(canvas, "Play a video on your phone", 190f, 19f, -4932390)
-            drawText(
-                canvas,
-                controlMessage ?: "Its sound plays, and its name shows here",
-                214f,
-                15f,
-                if (controlMessage == null) -4932390 else -53179,
-            )
-            return
+        val window = RectF(82f, 48f, 444f, 264f)
+        source.drawFrame(canvas, window, advance, transform)
+        val border = paint().apply {
+            color = Color.WHITE
+            alpha = 150
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
         }
-
-        val thumbnail = RectF(163f, 45.75f, 363f, 158.25f)
-        val paint = paint()
-        paint.shader = LinearGradient(
-            thumbnail.left,
-            thumbnail.top,
-            thumbnail.right,
-            thumbnail.bottom,
-            -53179,
-            -7647745,
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawRoundRect(thumbnail, 12f, 12f, paint)
-        paint.shader = null
-        if (screenFrame != null && moving) {
-            paint.color = -16447987
-            canvas.drawRoundRect(thumbnail, 12f, 12f, paint)
-            drawText(canvas, "Locked while moving", 108f, 16f, -657409)
-        } else if (screenFrame != null) {
-            val source = if (screenFrame.width >= screenFrame.height) {
-                Rect(0, 0, screenFrame.width, screenFrame.height)
-            } else {
-                val cropHeight = (screenFrame.width / 1.7777778f)
-                    .toInt()
-                    .coerceIn(1, screenFrame.height)
-                val top = (screenFrame.statusBarFraction * screenFrame.height)
-                    .toInt()
-                    .coerceIn(0, screenFrame.height - cropHeight)
-                Rect(0, top, screenFrame.width, top + cropHeight)
-            }
-            canvas.drawBitmap(screenFrame.bitmap, source, thumbnail, paint)
-        } else {
-            val artwork = music.youtubeArtwork?.takeUnless { it.isRecycled }
-            if (artwork != null) {
-                drawYoutubeArtwork(canvas, artwork, thumbnail)
-            } else {
-                drawPlayMark(canvas, 263f, 102f, 26f, -657409)
-            }
-        }
-        if (screenFrame == null && !music.youtubePlaying) {
-            paint.color = -1207630323
-            canvas.drawRoundRect(thumbnail, 12f, 12f, paint)
-            drawPlayMark(canvas, 263f, 102f, 26f, -657409)
-        }
-
-        val progressY = thumbnail.bottom + 10f
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 4f
-        paint.strokeCap = Paint.Cap.ROUND
-        paint.color = -14275507
-        canvas.drawLine(thumbnail.left + 2f, progressY, thumbnail.right - 2f, progressY, paint)
-        if (music.youtubeDurationMillis > 0L) {
-            val elapsed = if (music.youtubePlaying) {
-                ((SystemClock.elapsedRealtime() - music.youtubePositionUpdatedAtMillis) *
-                    music.youtubePlaybackSpeed).toLong()
-            } else {
-                0L
-            }
-            val position = (music.youtubePositionMillis + elapsed)
-                .coerceIn(0L, music.youtubeDurationMillis)
-            val progress = position.toFloat() / music.youtubeDurationMillis
-            if (progress > 0.004f) {
-                paint.color = -53179
-                canvas.drawLine(
-                    thumbnail.left + 2f,
-                    progressY,
-                    thumbnail.left + 2f + (thumbnail.width() - 4f) * progress,
-                    progressY,
-                    paint,
-                )
-            }
-        }
-        drawArrow(canvas, 113f, 102f, -1, -4932390)
-        drawArrow(canvas, 413f, 102f, 1, -4932390)
-        drawText(
-            canvas,
-            title ?: "YouTube screen shared",
-            progressY + 30f,
-            22f,
-            -657409,
-            outlined = true,
-            maxWidth = 310f,
-        )
-        val subtitle = controlMessage ?: music.youtubeArtist
-        if (!subtitle.isNullOrBlank()) {
-            drawText(
-                canvas,
-                subtitle,
-                progressY + 53f,
-                16f,
-                if (controlMessage == null) -4932390 else -53179,
-                maxWidth = 300f,
-            )
-        } else if (screenFrame != null) {
-            drawText(
-                canvas,
-                if (moving) "Only shown while the bike is stopped" else "Your phone's screen is on its way",
-                progressY + 53f,
-                15f,
-                -4932390,
-                maxWidth = 300f,
-            )
-        }
+        canvas.drawRoundRect(window, 5f, 5f, border)
     }
 
     private fun drawCalls(canvas: Canvas, display: DashInputSnapshot) {
@@ -2382,7 +2282,7 @@ class LiveDashPictureSource(context: Context) {
         DashDisplayView.SPEED -> "Speed"
         DashDisplayView.MAP -> "Map"
         DashDisplayView.MUSIC -> "Music"
-        DashDisplayView.YOUTUBE -> "YouTube"
+        DashDisplayView.YOUTUBE -> "Video"
         DashDisplayView.CALLS -> "Calls"
         DashDisplayView.WEATHER -> "Weather"
         DashDisplayView.DEVICES -> "Devices"
