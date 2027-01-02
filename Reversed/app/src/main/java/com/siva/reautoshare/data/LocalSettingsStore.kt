@@ -18,8 +18,6 @@ class LocalSettingsStore(context: Context) {
 
     fun calmMotion(): Boolean = preferences.getBoolean(KEY_CALM_MOTION, false)
 
-    fun recordWithDash(): Boolean = preferences.getBoolean(KEY_RECORD_WITH_DASH, true)
-
     fun autoConnect(): Boolean = preferences.getBoolean(KEY_AUTO_CONNECT, true)
 
     fun dashEnabled(): Boolean = preferences.getBoolean(KEY_DASH_ENABLED, true)
@@ -37,11 +35,6 @@ class LocalSettingsStore(context: Context) {
     fun rainEnabled(): Boolean = preferences.getBoolean(KEY_RAIN_ON, false)
 
     fun rainWarnOnDash(): Boolean = preferences.getBoolean(KEY_RAIN_WARN, false)
-
-    fun stopAfterMinutes(): Int {
-        val value = preferences.getInt(KEY_STOP_AFTER, DEFAULT_STOP_AFTER)
-        return value.takeIf { it in STOP_AFTER_CHOICES } ?: DEFAULT_STOP_AFTER
-    }
 
     fun bikeName(): String = preferences.getString(KEY_BIKE, "No motorcycle selected")
         ?: "No motorcycle selected"
@@ -74,15 +67,6 @@ class LocalSettingsStore(context: Context) {
 
     fun setCalmMotion(value: Boolean) {
         preferences.edit().putBoolean(KEY_CALM_MOTION, value).apply()
-    }
-
-    fun setRecordWithDash(value: Boolean) {
-        preferences.edit().putBoolean(KEY_RECORD_WITH_DASH, value).apply()
-    }
-
-    fun setStopAfterMinutes(value: Int) {
-        require(value in STOP_AFTER_CHOICES) { "Unsupported dash stop delay: $value" }
-        preferences.edit().putInt(KEY_STOP_AFTER, value).apply()
     }
 
     fun setAutoConnect(value: Boolean) {
@@ -145,7 +129,6 @@ class LocalSettingsStore(context: Context) {
     private companion object {
         const val KEY_UNITS = "units"
         const val KEY_CALM_MOTION = "calm_motion"
-        const val KEY_RECORD_WITH_DASH = "record_with_dash"
         const val KEY_AUTO_CONNECT = "auto_connect"
         const val KEY_DASH_ENABLED = "dash_enabled"
         const val KEY_DASH_FRAME_RATE = "dash_frame_rate"
@@ -163,10 +146,7 @@ class LocalSettingsStore(context: Context) {
         const val KEY_SPEED_HEADING = "speed_heading"
         const val KEY_SPEED_SKY = "speed_sky"
         const val KEY_SPEED_DARK_AT_NIGHT = "speed_dark_at_night"
-        const val KEY_STOP_AFTER = "stop_after_minutes"
-        const val DEFAULT_STOP_AFTER = 10
         const val DEFAULT_DASH_FRAME_RATE = 4
         const val DEFAULT_DASH_FRAME_SIZE_BYTES = 512
-        val STOP_AFTER_CHOICES = setOf(10, 30, 60, 120)
     }
 }

@@ -110,10 +110,6 @@
             </intent-filter>
         </service>
         <service
-            android:name=".service.RideService"
-            android:exported="false"
-            android:foregroundServiceType="location|connectedDevice|mediaProjection" />
-        <service
             android:name=".service.DashKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="location|connectedDevice|mediaProjection" />

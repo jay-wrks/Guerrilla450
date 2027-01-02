@@ -12,7 +12,6 @@ enum class DashDisplayView {
     MUSIC,
     YOUTUBE,
     CALLS,
-    TRAIL,
     DEVICES,
 }
 
@@ -237,7 +236,8 @@ class DashInputController internal constructor(
                 else -> Unit
             }
             DashDisplayView.SPEED -> when (button) {
-                Button.LEFT, Button.RIGHT -> current = before.copy(view = DashDisplayView.TRAIL)
+                Button.LEFT -> current = before.copy(speedPage = before.speedPage - 1)
+                Button.RIGHT -> current = before.copy(speedPage = before.speedPage + 1)
                 Button.PRESS -> current = before.copy(speedPage = before.speedPage + 1)
                 else -> Unit
             }
@@ -246,7 +246,6 @@ class DashInputController internal constructor(
             DashDisplayView.MUSIC -> moveMusic(before, button)
             DashDisplayView.YOUTUBE -> moveYoutube(before, button)
             DashDisplayView.CALLS -> moveCalls(before, button)
-            DashDisplayView.TRAIL -> moveTrail(before, button)
             DashDisplayView.DEVICES -> moveDevices(before, button)
         }
     }
@@ -254,7 +253,7 @@ class DashInputController internal constructor(
     private fun moveMap(before: DashInputSnapshot, button: Button) {
         when (button) {
             Button.LEFT -> current = before.copy(mapZoom = (before.mapZoom - 1).coerceAtLeast(12))
-            Button.RIGHT -> current = before.copy(mapZoom = (before.mapZoom + 1).coerceAtMost(17))
+            Button.RIGHT -> current = before.copy(mapZoom = (before.mapZoom + 1).coerceAtMost(18))
             Button.PRESS -> current = before.copy(musicBesideAtMillis = clock())
             else -> Unit
         }
@@ -343,12 +342,6 @@ class DashInputController internal constructor(
                 }
                 else -> Unit
             }
-        }
-    }
-
-    private fun moveTrail(before: DashInputSnapshot, button: Button) {
-        if (button == Button.LEFT || button == Button.RIGHT) {
-            current = before.copy(view = DashDisplayView.SPEED)
         }
     }
 

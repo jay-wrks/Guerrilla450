@@ -36,7 +36,9 @@ rewrite it for another SDK location.
 The app opens on **Preview** and has a second **Destination** tab. The Preview
 screen always shows the dash connection status. While no dash is connected it
 automatically starts a local loopback dash session and streams encoded frames
-at the dash frame rate; controller buttons use that protocol too. The live
+at the dash frame rate; controller buttons use that protocol too. Frames use
+the dash preview's rounded shape, clipped to an 18-pixel corner radius in the
+526 × 300 output. The live
 preview remains visible when connected and uses the same scene source as the
 bike dash. Its controls update that source, so the resulting frames are sent to
 the bike. The transfer panel shows measured frame rate and data transferred,
@@ -64,7 +66,8 @@ to select one again and recalculate its route.
 The active dash map follows the current position at close street-level zoom,
 uses a light, perspective-pitched road view with a direction arrow, keeps the
 position below center so the upcoming route stays visible, and highlights the
-next turn and remaining distance.
+next turn and remaining distance. Its top caption/turn-instruction widget is
+hidden so it does not cover the dash map; the phone Destination map is unchanged.
 
 ## Background bike dash
 
@@ -112,8 +115,11 @@ resources, JADX output, and Smali are used as evidence, with Smali preferred
 for the methods reported as failed by JADX.
 
 The project preserves the package name, version code/name, SDK bounds,
-dark-window styling, launcher activity, GPX/text/deep-link intent contracts,
-and a manifest-compatible ride service. The root navigation is implemented
+dark-window styling, launcher activity, and GPX/text/deep-link intent
+contracts. Ride recording and its foreground service/notification are removed;
+ride-history and cost screens are no longer reachable from navigation, and
+ride-derived dash readouts are removed. Existing local ride files are left
+untouched but are no longer shown or updated. The root navigation is implemented
 with Jetpack Compose in `app/src/main/java/com/siva/reautoshare/`, based on
 the recovered Compose root and screen names. Account, map, Bluetooth, media
 projection delivery, notification listener, accessibility, network, and motorcycle
@@ -125,12 +131,12 @@ unverified.
 Rider and motorcycle fields and paper images are stored locally using the
 recovered Android Keystore AES/GCM profile format. Paper expiry and
 date-based service reminders follow the recovered daily schedule and
-escalation thresholds; distance-based service reminders need the original
-current-odometer owner, which is not yet connected. The safety screen offers
+escalation thresholds. Mileage-based service reminders are unavailable now
+that ride odometers are no longer tracked. The safety screen offers
 only the original user-started practice countdown; live crash detection and
 emergency calls/messages are not implemented. Ride GPX and cost CSV sharing
-are local; scenery-based image/video export remains unavailable without the
-original map-tile pipeline.
+is not part of this recreation; scenery-based image/video export remains
+unavailable without the original map-tile pipeline.
 
 See [RECONSTRUCTION-NOTES.md](RECONSTRUCTION-NOTES.md) and
 [failed-jadx-methods.txt](failed-jadx-methods.txt) for details.

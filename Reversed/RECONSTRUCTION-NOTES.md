@@ -621,3 +621,18 @@ authoritative.
   launcher `com.siva.reautoshare.MainActivity`. The build warns that AGP 8.6.1
   was tested through compile SDK 35. `adb devices -l` found no device, so
   network tile rendering and bike/dash runtime behavior remain unverified.
+
+## Ride recording removal
+
+- **Current behavior:** manual and automatic ride recording have been removed,
+  including group-ride-triggered recording, the ride foreground service and its
+  notification, ride-history/cost navigation, and trip-derived dash readouts.
+- **Preserved:** live GPS telemetry still feeds dash speed, heading, altitude,
+  map rendering, route progress, and group movement. GPX import/planning and
+  navigation are independent and remain available.
+- **Data handling:** existing local ride files are intentionally left untouched;
+  this change does not delete user data. Date-based paper/service reminders
+  remain, while mileage-based reminders are unavailable without a live odometer.
+- **Validation:** `./gradlew --no-daemon testDebugUnitTest assembleDebug`
+  passes. A focused test verifies dash telemetry remains available without
+  creating ride-recording state.

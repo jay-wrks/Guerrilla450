@@ -56,9 +56,6 @@ internal class GroupRideController(context: Context) : AutoCloseable {
     private var latestGps = LiveDashGpsSnapshot()
 
     @Volatile
-    private var rideActive = false
-
-    @Volatile
     private var currentSnapshot = activeSession?.let(::connectingSnapshot) ?: GroupRideSnapshot()
 
     private var connectionJob: Job? = null
@@ -74,10 +71,6 @@ internal class GroupRideController(context: Context) : AutoCloseable {
 
     fun updateGps(snapshot: LiveDashGpsSnapshot) {
         latestGps = snapshot
-    }
-
-    fun updateRide(active: Boolean) {
-        rideActive = active
     }
 
     fun start(name: String, title: String): String? {
@@ -363,7 +356,7 @@ internal class GroupRideController(context: Context) : AutoCloseable {
             latitude = gps.latitude,
             longitude = gps.longitude,
             heading = gps.bearingDegrees,
-            moving = rideActive,
+            moving = gps.ready && gps.speedAvailable && gps.speedMetersPerSecond >= 1.2f,
             ageMillis = age,
         )
     }

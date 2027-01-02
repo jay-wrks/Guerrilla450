@@ -5,9 +5,9 @@ import org.junit.Test
 
 class DashSpeedDesignTest {
     @Test
-    fun defaultsMatchTheRecoveredClassicSpeedPages() {
+    fun defaultsExcludeRideHistoryReadouts() {
         assertEquals(
-            "DISTANCE,TIME,AVERAGE;AVERAGE,TOP,MOVING;HEIGHT,CLIMBED,CLOCK",
+            "HEADING,HEIGHT,CLOCK;CLOCK,ARRIVAL,BATTERY;HEIGHT,HEADING,CLOCK",
             DashSpeedDesign.DEFAULT.toPreferenceValue(),
         )
         assertEquals(DashSpeedLook.EDGE, DashSpeedDesign.DEFAULT.look)
@@ -26,7 +26,6 @@ class DashSpeedDesignTest {
                 "Open road",
                 "Tiles",
                 "Rolling numbers",
-                "Speed and trail",
                 "Bright sun",
                 "Wave",
                 "Speed and more",
@@ -35,14 +34,14 @@ class DashSpeedDesignTest {
             DashSpeedLook.entries.map { it.label },
         )
         assertEquals(
-            listOf(3, 2, 2, 3, 3, 3, 3, 3, 3, 2),
+            listOf(3, 2, 2, 3, 3, 3, 3, 3, 2),
             DashSpeedLook.entries.map { it.readingCount },
         )
     }
 
     @Test
     fun savedChoicesRoundTripAndUnknownOrMalformedChoicesFallBack() {
-        val saved = DashSpeedDesign.DEFAULT.with(1, 0, DashSpeedRead.STOPPED)
+        val saved = DashSpeedDesign.DEFAULT.with(1, 0, DashSpeedRead.BATTERY)
 
         assertEquals(saved, DashSpeedDesign.fromPreference(saved.toPreferenceValue()))
         assertEquals(DashSpeedDesign.DEFAULT, DashSpeedDesign.fromPreference("unknown"))
@@ -60,11 +59,11 @@ class DashSpeedDesignTest {
 
     @Test
     fun selectingAnExistingReadingSwapsItsSlotLikeTheOriginalEditor() {
-        val changed = DashSpeedDesign.DEFAULT.with(1, 0, DashSpeedRead.MOVING)
+        val changed = DashSpeedDesign.DEFAULT.with(0, 0, DashSpeedRead.CLOCK)
 
         assertEquals(
-            listOf(DashSpeedRead.MOVING, DashSpeedRead.TOP, DashSpeedRead.AVERAGE),
-            changed.sets[1],
+            listOf(DashSpeedRead.CLOCK, DashSpeedRead.HEIGHT, DashSpeedRead.HEADING),
+            changed.sets[0],
         )
     }
 

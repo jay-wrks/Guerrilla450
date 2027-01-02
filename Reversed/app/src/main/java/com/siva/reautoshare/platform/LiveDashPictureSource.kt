@@ -53,6 +53,14 @@ private val ROAD_STOPS = floatArrayOf(
 
 class LiveDashPictureSource(context: Context) {
     private val mapRenderer = OpenFreeMapDashRenderer(context.applicationContext)
+    private val frameClip = Path().apply {
+        addRoundRect(
+            RectF(0f, 0f, DASH_FRAME_WIDTH, DASH_FRAME_HEIGHT),
+            DASH_FRAME_CORNER_RADIUS,
+            DASH_FRAME_CORNER_RADIUS,
+            Path.Direction.CW,
+        )
+    }
     private val speedHistoryLock = Any()
     private val speedHistory = ArrayDeque<SpeedSample>()
     private val encodedFrameSamples = ArrayDeque<Pair<Long, Long>>()
@@ -186,27 +194,38 @@ class LiveDashPictureSource(context: Context) {
     fun draw(canvas: Canvas) {
         val current = state
         canvas.drawColor(Color.rgb(5, 6, 13))
-        if (current.display.view == DashDisplayView.YOUTUBE) {
-            val mirror = screenMirror
-            if (mirror == null) {
-                drawYoutube(canvas, current.music, current.display, null, current.liveRide)
-            } else {
-                mirror.withFrame { frame ->
-                    drawYoutube(canvas, current.music, current.display, frame, current.liveRide)
+        val frameSave = canvas.save()
+        canvas.clipPath(frameClip)
+        try {
+            if (current.display.view == DashDisplayView.YOUTUBE) {
+                val mirror = screenMirror
+                if (mirror == null) {
+                    drawYoutube(canvas, current.music, current.display, null, current.liveRide)
+                } else {
+                    mirror.withFrame { frame ->
+                        drawYoutube(canvas, current.music, current.display, frame, current.liveRide)
+                    }
                 }
+                return
             }
-            return
-        }
-        when (current.display.view) {
-            DashDisplayView.HOME -> drawHome(canvas, current.display)
-            DashDisplayView.SPEED -> drawSpeed(canvas, current)
-            DashDisplayView.MAP -> drawMap(canvas, current)
-            DashDisplayView.WEATHER -> drawWeather(canvas, current.weather)
-            DashDisplayView.MUSIC -> drawMusic(canvas, current.music, current.display)
-            DashDisplayView.YOUTUBE -> drawYoutube(canvas, current.music, current.display, null, current.liveRide)
-            DashDisplayView.CALLS -> drawCalls(canvas, current.display)
-            DashDisplayView.TRAIL -> drawTrail(canvas, current.liveRide, current.units)
-            DashDisplayView.DEVICES -> drawDevices(canvas, current.display)
+            when (current.display.view) {
+                DashDisplayView.HOME -> drawHome(canvas, current.display)
+                DashDisplayView.SPEED -> drawSpeed(canvas, current)
+                DashDisplayView.MAP -> drawMap(canvas, current)
+                DashDisplayView.WEATHER -> drawWeather(canvas, current.weather)
+                DashDisplayView.MUSIC -> drawMusic(canvas, current.music, current.display)
+                DashDisplayView.YOUTUBE -> drawYoutube(
+                    canvas,
+                    current.music,
+                    current.display,
+                    null,
+                    current.liveRide,
+                )
+                DashDisplayView.CALLS -> drawCalls(canvas, current.display)
+                DashDisplayView.DEVICES -> drawDevices(canvas, current.display)
+            }
+        } finally {
+            canvas.restoreToCount(frameSave)
         }
     }
 
@@ -306,14 +325,6 @@ class LiveDashPictureSource(context: Context) {
                 canvas.drawLine(9f, 4f, 9f, 18f, paint)
                 canvas.drawLine(15f, 6f, 15f, 20f, paint)
             }
-            DashDisplayView.TRAIL -> {
-                path.moveTo(4f, 19f)
-                path.cubicTo(7f, 17f, 6f, 12f, 11f, 13f)
-                path.cubicTo(16f, 14f, 13f, 7f, 20f, 5f)
-                canvas.drawPath(path, paint)
-                canvas.drawCircle(4f, 19f, 1.5f, paint)
-                canvas.drawCircle(20f, 5f, 1.5f, paint)
-            }
             DashDisplayView.MUSIC -> {
                 path.moveTo(14f, 5f)
                 path.lineTo(20f, 4f)
@@ -408,9 +419,6 @@ class LiveDashPictureSource(context: Context) {
             DashSpeedLook.ROLLING -> drawRollingSpeed(
                 canvas, state, speedText, speedColour, page, bright,
             )
-            DashSpeedLook.TRAIL -> drawSpeedWithTrail(
-                canvas, state, speedText, speedColour, page, bright,
-            )
             DashSpeedLook.SUN -> drawSunSpeed(
                 canvas, state, speedText, speedColour, page, bright,
             )
@@ -466,7 +474,6 @@ class LiveDashPictureSource(context: Context) {
                     DashSpeedLook.MINUTES -> -15_854_540
                     DashSpeedLook.TILES -> -15_920_592
                     DashSpeedLook.ROLLING -> -15_066_074
-                    DashSpeedLook.TRAIL -> -15_657_160
                     DashSpeedLook.WAVE -> -16_051_146
                     DashSpeedLook.MORE -> -15_461_576
                     else -> -15_722_950
@@ -531,44 +538,10 @@ class LiveDashPictureSource(context: Context) {
         val miles = units == "mi"
         val speedUnit = if (miles) "mph" else "km/h"
         val heightUnit = if (miles) "ft" else "m"
-        val elapsedMillis = if (ride.active && ride.startMillis > 0L) {
-            (System.currentTimeMillis() - ride.startMillis).coerceAtLeast(0L)
-        } else {
-            null
-        }
         val (value, unit) = when (read) {
-            DashSpeedRead.DISTANCE ->
-                if (ride.active) formatRideDistance(ride.distanceMeters, units) to distanceUnit(units)
-                else null to null
-            DashSpeedRead.TIME -> elapsedMillis?.let { speedHours(it) to "h" } ?: (null to null)
-            DashSpeedRead.AVERAGE -> if (ride.active && ride.movingMillis > 0L) {
-                formatRideSpeed(
-                    (ride.distanceMeters / (ride.movingMillis / 1_000.0)).toFloat(),
-                    units,
-                ) to speedUnit
-            } else {
-                null to null
-            }
-            DashSpeedRead.TOP -> if (ride.active) {
-                formatRideSpeed(ride.topSpeedMetersPerSecond, units) to speedUnit
-            } else {
-                null to null
-            }
-            DashSpeedRead.MOVING -> if (ride.active) speedHours(ride.movingMillis) to "h"
-                else null to null
-            DashSpeedRead.STOPPED -> elapsedMillis?.let {
-                speedHours((it - ride.movingMillis).coerceAtLeast(0L)) to "h"
-            } ?: (null to null)
             DashSpeedRead.HEIGHT -> ride.heightMeters?.let {
                 (if (miles) it / 0.3048f else it).roundToInt().toString() to heightUnit
             } ?: (null to null)
-            DashSpeedRead.CLIMBED -> if (ride.active) {
-                ride.climbedMeters?.let {
-                    (if (miles) it / 0.3048f else it).roundToInt().toString() to heightUnit
-                } ?: (null to null)
-            } else {
-                null to null
-            }
             DashSpeedRead.HEADING -> ride.bearingDegrees?.let {
                 "${compassName(it)} ${it.roundToInt()}°"
             } to null
@@ -579,7 +552,6 @@ class LiveDashPictureSource(context: Context) {
                 ) to null
             }
             DashSpeedRead.ARRIVAL -> navigationArrival to null
-            DashSpeedRead.COST -> null to null
             DashSpeedRead.BATTERY -> display.phoneBatteryPercent?.let { it.toString() to "%" }
                 ?: (null to null)
         }
@@ -1012,16 +984,16 @@ class LiveDashPictureSource(context: Context) {
             if (state.speedDesign.heading) add(DashSpeedRead.HEADING)
             addAll(
                 listOf(
-                    DashSpeedRead.TOP,
-                    DashSpeedRead.AVERAGE,
+                    DashSpeedRead.HEADING,
                     DashSpeedRead.HEIGHT,
-                    DashSpeedRead.DISTANCE,
-                    DashSpeedRead.TIME,
+                    DashSpeedRead.CLOCK,
+                    DashSpeedRead.ARRIVAL,
+                    DashSpeedRead.BATTERY,
                 ),
             )
         }
         val sideReadings = tileOrder.filterNot(selected::contains).take(2)
-        val bottomExtra = listOf(DashSpeedRead.HEIGHT, DashSpeedRead.DISTANCE)
+        val bottomExtra = listOf(DashSpeedRead.HEIGHT, DashSpeedRead.CLOCK)
             .firstOrNull { it !in selected && it !in sideReadings }
         val bottomReadings = selected + listOfNotNull(bottomExtra)
         speedText?.let {
@@ -1412,6 +1384,7 @@ class LiveDashPictureSource(context: Context) {
                 state.units,
                 state.navigationGuidance,
                 state.navigationArrival,
+                showTopWidget = false,
             )
             if (selectedRoute == null) {
                 val promptPaint = paint().apply { color = 0xDD080A12.toInt() }
@@ -2380,7 +2353,6 @@ class LiveDashPictureSource(context: Context) {
         DashDisplayView.HOME -> -657409
         DashDisplayView.SPEED -> -13834753
         DashDisplayView.MAP -> -19129
-        DashDisplayView.TRAIL -> -7647745
         DashDisplayView.MUSIC -> -41816
         DashDisplayView.YOUTUBE -> -53179
         DashDisplayView.CALLS -> -12717918
@@ -2392,7 +2364,6 @@ class LiveDashPictureSource(context: Context) {
         DashDisplayView.HOME -> "Menu"
         DashDisplayView.SPEED -> "Speed"
         DashDisplayView.MAP -> "Map"
-        DashDisplayView.TRAIL -> "Trail"
         DashDisplayView.MUSIC -> "Music"
         DashDisplayView.YOUTUBE -> "YouTube"
         DashDisplayView.CALLS -> "Calls"
@@ -2448,6 +2419,9 @@ class LiveDashPictureSource(context: Context) {
     )
 
     private companion object {
+        const val DASH_FRAME_WIDTH = 526f
+        const val DASH_FRAME_HEIGHT = 300f
+        const val DASH_FRAME_CORNER_RADIUS = 18f
         const val DEFAULT_SPEED_PAGE_COUNT = 3
         const val SPEED_SAMPLE_INTERVAL_MILLIS = 1_000L
         const val SPEED_HISTORY_MILLIS = 300_000L

@@ -63,6 +63,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         viewportWidth: Float = WIDTH,
         viewportHeight: Float = HEIGHT,
         showCaption: Boolean = true,
+        showTopWidget: Boolean = true,
     ) {
         val latitude = ride.latitude ?: return
         val longitude = ride.longitude ?: return
@@ -175,6 +176,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 viewportWidth,
                 viewportHeight,
                 followingRoute,
+                showTopWidget,
             )
         }
     }
@@ -685,6 +687,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         viewportWidth: Float,
         viewportHeight: Float,
         navigationMode: Boolean,
+        showTopWidget: Boolean,
     ) {
         if (navigationMode && route != null) {
             drawNavigationCaption(
@@ -696,21 +699,24 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 arrival,
                 viewportWidth,
                 viewportHeight,
+                showTopWidget,
             )
             return
         }
-        fill.color = CAPTION_BACKGROUND
-        canvas.drawRoundRect(RectF(8f, 6f, viewportWidth - 8f, 42f), 8f, 8f, fill)
-        drawText(canvas, route?.name ?: "Map", 27f, 20f, LABEL_ACCENT, 21f, viewportWidth - 40f)
-        drawText(
-            canvas,
-            "z$zoom · ${tiles.status()}",
-            28f,
-            340f,
-            LABEL_TEXT,
-            12f,
-            330f,
-        )
+        if (showTopWidget) {
+            fill.color = CAPTION_BACKGROUND
+            canvas.drawRoundRect(RectF(8f, 6f, viewportWidth - 8f, 42f), 8f, 8f, fill)
+            drawText(canvas, route?.name ?: "Map", 27f, 20f, LABEL_ACCENT, 21f, viewportWidth - 40f)
+            drawText(
+                canvas,
+                "z$zoom · ${tiles.status()}",
+                28f,
+                340f,
+                LABEL_TEXT,
+                12f,
+                330f,
+            )
+        }
 
         val footer = when {
             route == null -> tiles.status()
@@ -734,7 +740,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
             else -> "Turn guidance unavailable for this route"
         }
         drawText(canvas, subline, viewportHeight - 20f, 263f, LABEL_MUTED, 11f, viewportWidth - 38f)
-        if (route != null && guidance != null) {
+        if (showTopWidget && route != null && guidance != null) {
             fill.color = CAPTION_BACKGROUND
             canvas.drawRoundRect(RectF(40f, 49f, 486f, 77f), 7f, 7f, fill)
             drawText(canvas, guidance, 68f, viewportWidth / 2f, LABEL_ACCENT, 16f, viewportWidth - 106f)
@@ -750,36 +756,39 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         arrival: String?,
         viewportWidth: Float,
         viewportHeight: Float,
+        showTopWidget: Boolean,
     ) {
-        fill.color = NAVIGATION_BANNER
-        canvas.drawRoundRect(
-            RectF(8f, 6f, viewportWidth - 8f, 60f),
-            10f,
-            10f,
-            fill,
-        )
-        drawTurnArrow(canvas, guidance, 31f, 33f)
-        val instruction = guidance?.substringBefore(" · ") ?: "Following route"
-        val distance = guidance?.substringAfter(" · ", "").orEmpty()
-        drawText(
-            canvas,
-            instruction,
-            28f,
-            viewportWidth * 0.53f,
-            LABEL_TEXT,
-            17f,
-            viewportWidth - 76f,
-        )
-        if (distance.isNotBlank()) {
+        if (showTopWidget) {
+            fill.color = NAVIGATION_BANNER
+            canvas.drawRoundRect(
+                RectF(8f, 6f, viewportWidth - 8f, 60f),
+                10f,
+                10f,
+                fill,
+            )
+            drawTurnArrow(canvas, guidance, 31f, 33f)
+            val instruction = guidance?.substringBefore(" · ") ?: "Following route"
+            val distance = guidance?.substringAfter(" · ", "").orEmpty()
             drawText(
                 canvas,
-                distance,
-                49f,
+                instruction,
+                28f,
                 viewportWidth * 0.53f,
-                LABEL_MUTED,
-                12f,
+                LABEL_TEXT,
+                17f,
                 viewportWidth - 76f,
             )
+            if (distance.isNotBlank()) {
+                drawText(
+                    canvas,
+                    distance,
+                    49f,
+                    viewportWidth * 0.53f,
+                    LABEL_MUTED,
+                    12f,
+                    viewportWidth - 76f,
+                )
+            }
         }
 
         fill.color = NAVIGATION_BANNER
@@ -1059,7 +1068,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         const val TILE_SIZE = 256.0
         const val VECTOR_EXTENT = 4096.0
         const val MIN_ZOOM = 12
-        const val MAX_ZOOM = 17
+        const val MAX_ZOOM = 18
         const val MAX_DATA_ZOOM = 14
         const val MAX_MERCATOR_LATITUDE = 85.05112878
         const val EARTH_RADIUS_METERS = 6_371_008.8

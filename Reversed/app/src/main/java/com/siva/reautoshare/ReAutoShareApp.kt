@@ -169,12 +169,8 @@ import com.siva.reautoshare.ride.RideCostRepository
 import com.siva.reautoshare.ride.RideHistoryRecord
 import com.siva.reautoshare.ride.RideHistoryRepository
 import com.siva.reautoshare.ride.RideCostRecord
-import com.siva.reautoshare.ride.RideRecorder
-import com.siva.reautoshare.ride.RideStopResult
 import com.siva.reautoshare.ride.RideTrackPoint
 import com.siva.reautoshare.ride.LiveRideSnapshot
-import com.siva.reautoshare.ride.DashRideAction
-import com.siva.reautoshare.ride.DashRidePolicy
 import com.siva.reautoshare.ride.GpxRoute
 import com.siva.reautoshare.ride.GpxRouteProgress
 import com.siva.reautoshare.ride.GpxRouteProgressTracker
@@ -186,7 +182,6 @@ import com.siva.reautoshare.ride.RoutePlanningResult
 import com.siva.reautoshare.ride.formatRideDistance
 import com.siva.reautoshare.ride.formatRideDuration
 import com.siva.reautoshare.ride.formatRideSpeed
-import com.siva.reautoshare.service.RideService
 import com.siva.reautoshare.service.DashKeepAliveService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -617,18 +612,8 @@ private fun MainNavigation(
     }
     val context = LocalContext.current
     val sessionRuntime = remember { DashSessionRuntimeHolder.get(context) }
-    val rideRecorder = remember { RideRecorder.get(context) }
     val groupRideController = remember { GroupRideController(context) }
     var groupRide by remember { mutableStateOf(groupRideController.snapshot()) }
-    val groupWasActive = remember {
-        mutableStateOf(
-            groupRide.phase in setOf(
-                GroupConnectionPhase.CONNECTING,
-                GroupConnectionPhase.LIVE,
-                GroupConnectionPhase.RETRYING,
-            ),
-        )
-    }
     DisposableEffect(groupRideController) {
         onDispose { groupRideController.close() }
     }
@@ -669,8 +654,6 @@ private fun MainNavigation(
             dashPictureSource.updateDisplay(dashInputController.snapshot())
         }
     }
-    val historyRepository = remember { RideHistoryRepository(context) }
-    val costRepository = remember { RideCostRepository(context) }
     val settingsStore = sessionRuntime.settingsStore
     var dashEnabled by rememberSaveable { mutableStateOf(settingsStore.dashEnabled()) }
     var dashFrameRate by rememberSaveable {
@@ -681,11 +664,8 @@ private fun MainNavigation(
     }
     val currentDashFrameRate by rememberUpdatedState(dashFrameRate)
     val weatherRepository = remember { OpenMeteoWeatherRepository() }
-    val dashRidePolicy = remember { DashRidePolicy() }
     val deviceNotice = remember { DeviceNoticeNotifier(context) }
     bikeConnectionController.autoReconnect = settingsStore.autoConnect() && dashEnabled
-    var activeRide by rememberSaveable { mutableStateOf(rideRecorder.isActive()) }
-    var liveRide by remember { mutableStateOf(rideRecorder.snapshot()) }
     val selectedRouteWay = plannedNavigation?.way
         ?: importedRoute?.ways?.getOrNull(selectedRouteWayIndex ?: -1)
     val routeProgressTracker = remember { GpxRouteProgressTracker() }
@@ -714,12 +694,8 @@ private fun MainNavigation(
     var weatherLastTriedAt by remember { mutableStateOf(0L) }
     var deviceSnapshots by remember { mutableStateOf(deviceRepository.snapshots()) }
     var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedRideId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var historyVersion by remember { mutableIntStateOf(0) }
-    var costVersion by remember { mutableIntStateOf(0) }
-    val rides = remember(historyVersion) { historyRepository.load() }
     val units = settingsStore.units()
-    LaunchedEffect(historyVersion, profileLoaded) {
+    LaunchedEffect(profileLoaded) {
         if (profileLoaded && riderProfile.remind) {
             withContext(Dispatchers.IO) { PaperReminders.check(context) }
         }
@@ -780,32 +756,6 @@ private fun MainNavigation(
             tab = 2
         }
     }
-    val startRide: () -> Unit = {
-        if (locationAllowed) {
-            if (gpsIsOn(context)) {
-                if (rideRecorder.start()) {
-                    RideService.start(context)
-                    activeRide = true
-                    onMessage("Ride started")
-                } else {
-                    onMessage("The ride couldn't start")
-                }
-            } else {
-                onMessage("Turn on your phone's location first")
-            }
-        } else {
-            onRequestLocation()
-        }
-    }
-    LaunchedEffect(rideRecorder) {
-        if (rideRecorder.resumeIfActive()) {
-            RideService.start(context)
-            activeRide = true
-        } else if (rideRecorder.isActive()) {
-            activeRide = true
-            onMessage("The saved ride is paused; allow location and resume it")
-        }
-    }
     LaunchedEffect(plannedNavigation) {
         routePaceTracker.reset()
     }
@@ -817,8 +767,6 @@ private fun MainNavigation(
         }
     }
     LaunchedEffect(
-        rideRecorder,
-        activeRide,
         locationAllowed,
         importedRoute,
         selectedRouteWayIndex,
@@ -832,54 +780,19 @@ private fun MainNavigation(
             dashProtocol.setPictureFrameSizeBytes(settingsStore.dashFrameSizeBytes())
             localPreviewProtocol.setPictureRate(currentDashFrameRate)
             localPreviewProtocol.setPictureFrameSizeBytes(settingsStore.dashFrameSizeBytes())
-            val recordedRide = rideRecorder.snapshot()
             val dashGps = liveDashGps.snapshot()
             groupRideController.updateGps(dashGps)
             val currentGroupRide = groupRideController.snapshot()
-            val groupIsActive = currentGroupRide.phase in setOf(
-                GroupConnectionPhase.CONNECTING,
-                GroupConnectionPhase.LIVE,
-                GroupConnectionPhase.RETRYING,
-            )
-            if (groupIsActive && !rideRecorder.isActive() && locationAllowed &&
-                gpsIsOn(context) && rideRecorder.start()
-            ) {
-                RideService.start(context)
-                activeRide = true
-                onMessage("Ride recording started for the group ride")
-            } else if (groupWasActive.value && !groupIsActive && rideRecorder.isActive()) {
-                val result = rideRecorder.stop()
-                if (!rideRecorder.isActive()) {
-                    RideService.stop(context)
-                    activeRide = false
-                    historyVersion++
-                    onMessage(
-                        when (result) {
-                            RideStopResult.TOO_SHORT -> "Ride too short to save"
-                            RideStopResult.FAILED -> "The ride couldn't be saved"
-                            else -> "Group ride ended"
-                        },
-                    )
-                }
-            }
-            groupRideController.updateRide(rideRecorder.isActive())
-            groupWasActive.value = groupIsActive
             groupRide = currentGroupRide
-            val mergedRide = DashRideSnapshotPolicy.merge(
-                recordedRide,
-                dashGps,
-                System.currentTimeMillis(),
-            )
-            liveRide = mergedRide
             val routeProgressSnapshot = if (
-                selectedRouteWay != null && mergedRide.gps &&
-                mergedRide.latitude != null && mergedRide.longitude != null
+                selectedRouteWay != null && dashGps.ready &&
+                dashGps.latitude != null && dashGps.longitude != null
             ) {
                 routeProgressTracker.update(
                     selectedRouteWay,
-                    mergedRide.latitude,
-                    mergedRide.longitude,
-                    mergedRide.lastFixMillis,
+                    dashGps.latitude,
+                    dashGps.longitude,
+                    dashGps.fixMillis,
                 )
             } else {
                 null
@@ -887,7 +800,7 @@ private fun MainNavigation(
             routeProgress = routeProgressSnapshot
             if (plannedNavigation != null && routeProgressSnapshot != null) {
                 routePaceTracker.add(
-                    mergedRide.lastFixMillis,
+                    dashGps.fixMillis,
                     routeProgressSnapshot.alongMeters,
                 )
             }
@@ -991,7 +904,7 @@ private fun MainNavigation(
                 weatherJob?.cancel()
                 weatherJob = null
                 weatherStatus = DashWeatherSnapshot(RainForecastPhase.PERMISSION_DENIED)
-            } else if (activeRide && dashIsLive) {
+            } else if (dashIsLive) {
                 val latitude = dashGps.latitude
                 val longitude = dashGps.longitude
                 if (!dashGps.ready || latitude == null || longitude == null) {
@@ -1029,62 +942,6 @@ private fun MainNavigation(
                     }
                 }
             }
-            when (
-                if (localDashState.running) {
-                    DashRideAction.NONE
-                } else {
-                    dashRidePolicy.update(
-                        phase = dashProtocolState.phase,
-                        recordWithDash = settingsStore.recordWithDash(),
-                        dashStartedRide = rideRecorder.startedByDash(),
-                        nowMillis = System.nanoTime() / 1_000_000L,
-                        stopAfterMinutes = settingsStore.stopAfterMinutes(),
-                        patient = settingsStore.autoConnect(),
-                    )
-                }
-            ) {
-                DashRideAction.NONE -> Unit
-                DashRideAction.START -> {
-                    when {
-                        !locationAllowed ->
-                            onMessage("Precise location is needed for automatic ride recording")
-                        !gpsIsOn(context) ->
-                            onMessage("Turn on your phone's location first")
-                        else -> {
-                            val wasActive = rideRecorder.isActive()
-                            if (rideRecorder.start(automaticForDash = true)) {
-                                if (!wasActive && rideRecorder.startedByDash()) {
-                                    RideService.start(context)
-                                    activeRide = true
-                                    onMessage("Ride started")
-                                }
-                            } else {
-                                onMessage("The ride couldn't start")
-                            }
-                        }
-                    }
-                }
-                DashRideAction.STOP -> {
-                    val stopResult = rideRecorder.stopDashRide()
-                    if (stopResult != RideStopResult.NOT_RUNNING) {
-                        if (!rideRecorder.isActive()) {
-                            RideService.stop(context)
-                            activeRide = false
-                            historyVersion++
-                            onMessage(
-                                when (stopResult) {
-                                    RideStopResult.TOO_SHORT -> "Ride too short to save"
-                                    RideStopResult.FAILED -> "The ride couldn't be saved"
-                                    else -> "Ride ended"
-                                },
-                            )
-                        } else {
-                            activeRide = true
-                            onMessage("The saved ride is paused; allow location and resume it")
-                        }
-                    }
-                }
-            }
             if (!localDashState.running &&
                 dashProtocol.hasConfirmedPicture() && !dashProtocolWasLive
             ) {
@@ -1109,7 +966,7 @@ private fun MainNavigation(
                 null
             }
             dashPictureSource.update(
-                liveRide,
+                DashRideSnapshotPolicy.fromGps(dashGps),
                 music,
                 settingsStore.units(),
                 dashDisplay,
@@ -1293,12 +1150,12 @@ private fun MainNavigation(
             }
         }
     }
-    LaunchedEffect(bluetoothWatcher, activeRide, bluetoothRevision) {
+    LaunchedEffect(bluetoothWatcher, bluetoothRevision) {
         while (isActive) {
             val notices = deviceRepository.update(
                 links = bluetoothWatcher.links(),
-                onRide = activeRide,
-                riding = activeRide,
+                onRide = false,
+                riding = false,
             )
             deviceRepository.keep()
             deviceSnapshots = deviceRepository.snapshots()
@@ -1333,7 +1190,7 @@ private fun MainNavigation(
                     }
                 }
             }
-            delay(if (activeRide) 5_000L else 60_000L)
+            delay(60_000L)
             delay(300L)
         }
     }
@@ -1397,43 +1254,6 @@ private fun MainNavigation(
                 label = "main_screen_transition",
             ) { visibleContentTab ->
             when (visibleContentTab) {
-                0 -> RideScreen(
-                    active = activeRide,
-                    liveRide = liveRide,
-                    units = units,
-                    selectedRouteWay = selectedRouteWay,
-                    routeProgress = routeProgress,
-                    plannedNavigation = plannedNavigation,
-                    onClearRoute = {
-                        if (plannedNavigation != null) onStopNavigation()
-                        else onSelectRouteForRide(null)
-                    },
-                    hasLastRide = rides.isNotEmpty(),
-                    onStart = startRide,
-                    onStop = {
-                        val result = rideRecorder.stop()
-                        if (!rideRecorder.isActive()) {
-                            RideService.stop(context)
-                            activeRide = false
-                            historyVersion++
-                            onMessage(
-                                when (result) {
-                                    RideStopResult.TOO_SHORT -> "Ride too short to save"
-                                    RideStopResult.FAILED -> "The ride couldn't be saved"
-                                    else -> "Ride ended"
-                                },
-                            )
-                        } else {
-                            activeRide = true
-                            onMessage("The ride couldn't stop; allow location and try again")
-                        }
-                    },
-                    onOpenPlan = { tab = 1 },
-                    onMessage = onMessage,
-                    locationAllowed = locationAllowed,
-                    groupRide = groupRide,
-                    onOpenGroup = { groupOpen = true },
-                )
                 1 -> DashScreen(
                     connection = dashConnection,
                     bikeConnection = bikeConnection,
@@ -1527,91 +1347,6 @@ private fun MainNavigation(
                         },
                         onMessage = onMessage,
                     )
-                }
-                3 -> if (selectedRideId == null) {
-                    RidesScreen(
-                        rides = rides,
-                        units = units,
-                        liveRide = activeRide,
-                        onRecord = startRide,
-                        onOpen = { selectedRideId = it },
-                        trace = historyRepository::points,
-                        onShareCosts = {
-                            shareCostsFile(context, costRepository, rides, onMessage)
-                        },
-                        onJoin = { chosen ->
-                            if (chosen.size < 2) {
-                                onMessage("Choose at least two rides")
-                                false
-                            } else if (!historyRepository.follows(chosen, rides)) {
-                                onMessage(
-                                    "A ride in between is left out: choose rides that follow each other",
-                                )
-                                false
-                            } else {
-                                val joined = historyRepository.join(chosen)
-                                if (joined == null) {
-                                    onMessage("These rides couldn't be joined")
-                                    false
-                                } else {
-                                    historyVersion++
-                                    onMessage("${joined.parts.size} rides joined into one")
-                                    true
-                                }
-                            }
-                        },
-                    )
-                } else {
-                    val selectedRide = rides.firstOrNull { it.id == selectedRideId }
-                    if (selectedRide == null) {
-                        selectedRideId = null
-                    } else {
-                        RideDetailScreen(
-                            ride = selectedRide,
-                            units = units,
-                            points = historyRepository.points(selectedRide),
-                            costs = remember(selectedRide.id, costVersion) {
-                                costRepository.forRide(selectedRide.id)
-                            },
-                            onBack = { selectedRideId = null },
-                            onShare = {
-                                shareRideFile(context, historyRepository, selectedRide, onMessage)
-                            },
-                            onAddCost = { amount ->
-                                val added = costRepository.add(
-                                    RideCostRecord(
-                                        id = System.currentTimeMillis(),
-                                        kind = "TOLL",
-                                        amount = amount,
-                                        atMillis = selectedRide.endMillis,
-                                        sharedBy = 1,
-                                        litres = 0.0,
-                                        full = false,
-                                        odometerKm = null,
-                                        rideId = selectedRide.id,
-                                        note = "",
-                                    ),
-                                )
-                                if (added) {
-                                    costVersion++
-                                    onMessage("Cost added")
-                                }
-                            },
-                            onRemoveCost = { cost ->
-                                if (costRepository.remove(cost)) {
-                                    costVersion++
-                                    onMessage("Cost removed")
-                                }
-                            },
-                            onDelete = {
-                                if (historyRepository.delete(selectedRide)) {
-                                    selectedRideId = null
-                                    historyVersion++
-                                    onMessage("Ride deleted")
-                                }
-                            },
-                        )
-                    }
                 }
                 5 -> PlanScreen(
                     externalMessage = externalMessage,
@@ -2581,7 +2316,7 @@ private fun CurrentLocationMap(
         if (viewport != null) zoom = viewport.zoom
     }
     val minimumZoom = if (navigation == null) 12 else 5
-    val mapZoom = zoom.coerceIn(minimumZoom, 17)
+    val mapZoom = zoom.coerceIn(minimumZoom, 18)
     val cameraLatitude = cameraOverride?.first ?: viewport?.latitude ?: latitude
     val cameraLongitude = cameraOverride?.second ?: viewport?.longitude ?: longitude
     val cameraOnMap = rememberUpdatedState(cameraLatitude to cameraLongitude)
@@ -2596,7 +2331,7 @@ private fun CurrentLocationMap(
             .pointerInput(mapZoom, pickerEnabled) {
                 if (pickerEnabled) {
                     detectTapGestures(
-                        onDoubleTap = { zoom = (zoom + 1).coerceAtMost(17) },
+                        onDoubleTap = { zoom = (zoom + 1).coerceAtMost(18) },
                         onLongPress = { tap ->
                             val gps = currentOnMap.value
                             val latitude = cameraOnMap.value.first ?: gps.latitude
@@ -2656,9 +2391,9 @@ private fun CurrentLocationMap(
                             .toFloat()
                         val steps = pendingZoom.toInt()
                         if (steps != 0) {
-                            val nextZoom = (zoom + steps).coerceIn(minimumZoom, 17)
+                            val nextZoom = (zoom + steps).coerceIn(minimumZoom, 18)
                             zoom = nextZoom
-                            pendingZoom = if (nextZoom == minimumZoom || nextZoom == 17) {
+                            pendingZoom = if (nextZoom == minimumZoom || nextZoom == 18) {
                                 0f
                             } else {
                                 pendingZoom - steps
@@ -2732,8 +2467,8 @@ private fun CurrentLocationMap(
     ) {
         Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 4.dp) {
             TextButton(
-                onClick = { zoom = (zoom + 1).coerceAtMost(17) },
-                enabled = mapZoom < 17,
+                onClick = { zoom = (zoom + 1).coerceAtMost(18) },
+                enabled = mapZoom < 18,
             ) {
                 Text("+")
             }
@@ -3963,14 +3698,10 @@ private fun SettingsScreen(
 ) {
     var units by rememberSaveable { mutableStateOf(settingsStore.units()) }
     var calmMotion by rememberSaveable { mutableStateOf(settingsStore.calmMotion()) }
-    var recordWithDash by rememberSaveable { mutableStateOf(settingsStore.recordWithDash()) }
     var autoConnect by rememberSaveable { mutableStateOf(settingsStore.autoConnect()) }
     var rainEnabled by rememberSaveable { mutableStateOf(settingsStore.rainEnabled()) }
     var rainWarnOnDash by rememberSaveable {
         mutableStateOf(settingsStore.rainWarnOnDash())
-    }
-    var stopAfterMinutes by rememberSaveable {
-        mutableIntStateOf(settingsStore.stopAfterMinutes())
     }
     var bikeSetupOpen by rememberSaveable { mutableStateOf(false) }
     var selectedBike by remember { mutableStateOf<NearbyBikeWifi?>(null) }
@@ -4192,24 +3923,6 @@ private fun SettingsScreen(
         SettingCard("Units", if (units == "km") "Kilometres (km/h)" else "Miles (mph)") {
             units = if (units == "km") "mi" else "km"
             settingsStore.setUnits(units)
-        }
-        ToggleCard(
-            title = "Record rides automatically",
-            subtitle = "While the dash is connected.",
-            checked = recordWithDash,
-        ) {
-            recordWithDash = !recordWithDash
-            settingsStore.setRecordWithDash(recordWithDash)
-        }
-        SettingCard(
-            "End automatic rides after",
-            if (stopAfterMinutes == 60) "1 hour while the dash is waiting"
-            else if (stopAfterMinutes == 120) "2 hours while the dash is waiting"
-            else "$stopAfterMinutes min while the dash is waiting",
-        ) {
-            val choices = listOf(10, 30, 60, 120)
-            stopAfterMinutes = choices[(choices.indexOf(stopAfterMinutes) + 1) % choices.size]
-            settingsStore.setStopAfterMinutes(stopAfterMinutes)
         }
         ToggleCard(
             title = "Calm motion",
@@ -4549,7 +4262,7 @@ private fun RiderProfileScreen(
                 Spacer(Modifier.height(4.dp))
                 Text("Papers and reminders", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Service reminders use the saved date and odometer readings with recorded rides. Distance due stays unavailable until an odometer reading can be established.",
+                    "Date-based service reminders use the saved service date. Mileage-based reminders are unavailable because ride odometers are no longer tracked.",
                     color = Color(0xFF9CA4B7),
                 )
                 ProfileField("Last service on (YYYY-MM-DD)", draft.serviceLastOn) {
@@ -4557,12 +4270,6 @@ private fun RiderProfileScreen(
                 }
                 ProfileField("Service interval (months)", draft.serviceEveryMonths) {
                     draft = draft.copy(serviceEveryMonths = it)
-                }
-                ProfileField("Last service odometer (km)", draft.serviceLastKm) {
-                    draft = draft.copy(serviceLastKm = it)
-                }
-                ProfileField("Service interval (km)", draft.serviceEveryKm) {
-                    draft = draft.copy(serviceEveryKm = it)
                 }
                 ProfileField("Service centre", draft.serviceCenter) {
                     draft = draft.copy(serviceCenter = it)

@@ -35,7 +35,6 @@ import com.siva.reautoshare.platform.DashInputSnapshot
 import com.siva.reautoshare.platform.MusicListener
 import com.siva.reautoshare.ride.GpxRouteProgressTracker
 import com.siva.reautoshare.ride.PlannedNavigation
-import com.siva.reautoshare.ride.RideRecorder
 import com.siva.reautoshare.ride.formatRideDistance
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -163,7 +162,6 @@ class DashKeepAliveService : Service() {
     }
 
     private suspend fun runSession(session: DashSessionRuntime) {
-        val recorder = RideRecorder.get(this)
         val progressTracker = GpxRouteProgressTracker()
         var observedNavigation: PlannedNavigation? = null
         var previousView: DashDisplayView? = null
@@ -181,7 +179,7 @@ class DashKeepAliveService : Service() {
             }
 
             val gps = session.liveDashGps.snapshot()
-            val ride = DashRideSnapshotPolicy.merge(recorder.snapshot(), gps, now)
+            val ride = DashRideSnapshotPolicy.fromGps(gps)
             val progress = if (
                 navigation != null && ride.gps &&
                 ride.latitude != null && ride.longitude != null

@@ -123,28 +123,6 @@ class RideHistoryRepository(context: Context) {
 
     fun trackPoints(id: Long): List<RideTrackPoint> = pointsForId(id)
 
-    internal fun trackFile(id: Long): File {
-        folder.mkdirs()
-        return File(folder, "$id.track")
-    }
-
-    internal fun finish(id: Long, stats: RecordedRideStats): Boolean {
-        if (stats.distanceMeters < 100.0) {
-            trackFile(id).delete()
-            File(folder, "$id.group").delete()
-            return false
-        }
-        val summary = buildString {
-            append("start=").append(stats.startMillis).append('\n')
-            append("end=").append(stats.endMillis).append('\n')
-            append("metres=").append(stats.distanceMeters).append('\n')
-            append("moving=").append(stats.movingMillis).append('\n')
-            append("top=").append(stats.topSpeedMetersPerSecond).append('\n')
-        }
-        File(folder, "$id.ride").writeText(summary)
-        return true
-    }
-
     private fun pointsForId(id: Long): List<RideTrackPoint> {
         val file = File(folder, "$id.track")
         if (!file.isFile) return emptyList()

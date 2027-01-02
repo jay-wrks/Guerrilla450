@@ -12,7 +12,6 @@ enum class DashSpeedLook(
     ROAD("Open road", "Speed with the next available turn.", 2),
     TILES("Tiles", "Speed and readings in separate tiles."),
     ROLLING("Rolling numbers", "Speed with a trip counter."),
-    TRAIL("Speed and trail", "Speed beside the recorded ride trail."),
     SUN("Bright sun", "High-contrast speed for strong sunlight."),
     WAVE("Wave", "The display fills according to speed."),
     MORE("Speed and more", "Speed beside music, weather, or ride details."),
@@ -47,18 +46,10 @@ enum class DashSpeedSky(val label: String) {
 }
 
 enum class DashSpeedRead(val label: String) {
-    DISTANCE("Distance"),
-    TIME("Time"),
-    AVERAGE("Average"),
-    TOP("Top"),
-    MOVING("Moving"),
-    STOPPED("Stopped"),
     HEIGHT("Height"),
-    CLIMBED("Climbed"),
     HEADING("Heading"),
     CLOCK("Clock"),
     ARRIVAL("Arrival"),
-    COST("Fuel cost"),
     BATTERY("Battery"),
 }
 
@@ -124,9 +115,9 @@ data class DashSpeedDesign(
 
         val DEFAULT = DashSpeedDesign(
             listOf(
-                listOf(DashSpeedRead.DISTANCE, DashSpeedRead.TIME, DashSpeedRead.AVERAGE),
-                listOf(DashSpeedRead.AVERAGE, DashSpeedRead.TOP, DashSpeedRead.MOVING),
-                listOf(DashSpeedRead.HEIGHT, DashSpeedRead.CLIMBED, DashSpeedRead.CLOCK),
+                listOf(DashSpeedRead.HEADING, DashSpeedRead.HEIGHT, DashSpeedRead.CLOCK),
+                listOf(DashSpeedRead.CLOCK, DashSpeedRead.ARRIVAL, DashSpeedRead.BATTERY),
+                listOf(DashSpeedRead.HEIGHT, DashSpeedRead.HEADING, DashSpeedRead.CLOCK),
             ),
         )
 

@@ -15,11 +15,11 @@ class DashInputControllerTest {
         openView(controller, ringIndex = 0)
 
         controller.hear(19)
-        assertEquals(17, controller.snapshot().mapZoom)
+        assertEquals(18, controller.snapshot().mapZoom)
         controller.hear(5)
         controller.hear(19)
 
-        assertEquals(17, controller.snapshot().mapZoom)
+        assertEquals(18, controller.snapshot().mapZoom)
         assertEquals(emptyList<Int>(), musicKeys)
     }
 
@@ -124,6 +124,8 @@ class DashInputControllerTest {
         assertEquals(16, controller.snapshot().mapZoom)
         controller.hear(19)
         assertEquals(17, controller.snapshot().mapZoom)
+        controller.hear(19)
+        assertEquals(18, controller.snapshot().mapZoom)
         controller.hear(7)
         assertEquals(DashDisplayView.HOME, controller.snapshot().view)
     }

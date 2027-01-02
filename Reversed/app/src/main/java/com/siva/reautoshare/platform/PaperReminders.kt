@@ -17,17 +17,10 @@ import com.siva.reautoshare.R
 import com.siva.reautoshare.data.RiderProfileStore
 import com.siva.reautoshare.data.LocalSettingsStore
 import com.siva.reautoshare.profile.ExpiryReminder
-import com.siva.reautoshare.profile.OdometerRide
-import com.siva.reautoshare.profile.OdometerPolicy
-import com.siva.reautoshare.profile.OdometerReading
-import com.siva.reautoshare.ride.RideCostRepository
-import com.siva.reautoshare.ride.RideHistoryRepository
 import com.siva.reautoshare.profile.PaperReminderPolicy
 import java.io.File
 import java.io.IOException
 import java.time.LocalDate
-import java.time.LocalTime
-import java.time.ZoneId
 import java.time.ZonedDateTime
 
 object PaperReminders {
@@ -87,30 +80,7 @@ object PaperReminders {
                 Log.w(TAG, "Paper notifications are disabled")
                 return
             }
-            val rides = RideHistoryRepository(app).load()
-            val readings = buildList {
-                val km = profile.serviceLastKm.toDoubleOrNull()
-                    ?.takeIf { it.isFinite() && it >= 0.0 }
-                val date = profile.serviceLastOn.takeIf(String::isNotBlank)
-                    ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-                if (km != null && date != null) {
-                    add(
-                        OdometerReading(
-                            km,
-                            date.atTime(LocalTime.NOON)
-                                .atZone(ZoneId.systemDefault())
-                                .toInstant()
-                                .toEpochMilli(),
-                        ),
-                    )
-                }
-                addAll(RideCostRepository(app).odometerReadings())
-            }
-            val currentOdometerKm = OdometerPolicy.currentKilometres(
-                readings,
-                rides.map { OdometerRide(it.startMillis, it.distanceMeters) },
-            )
-            val reminders = PaperReminderPolicy.reminders(profile, today, currentOdometerKm)
+            val reminders = PaperReminderPolicy.reminders(profile, today)
             val newReminders = store.newlyDue(reminders)
             val units = LocalSettingsStore(app).units()
             newReminders.forEach { show(app, it, today, units) }
