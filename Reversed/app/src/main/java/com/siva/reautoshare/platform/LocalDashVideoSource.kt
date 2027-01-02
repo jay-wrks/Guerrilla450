@@ -1,18 +1,28 @@
 package com.siva.reautoshare.platform
 
 import android.content.Context
-import android.media.AudioAttributes
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.media.MediaMetadataRetriever
-import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.Executors
 
 data class DashVideoTransform(
@@ -28,10 +38,16 @@ enum class DashVideoFitMode {
     FULL,
 }
 
+data class LocalAudioTrackChoice(
+    val id: Int,
+    val label: String,
+)
+
 class LocalDashVideoSource(context: Context) {
     private val appContext = context.applicationContext
     private val lock = Any()
     private val decodeLock = Any()
+    private val playerHandler = Handler(Looper.getMainLooper())
     private val frameDecoder = Executors.newSingleThreadExecutor { task ->
         Thread(task, "LocalDashVideoDecoder").apply { isDaemon = true }
     }
@@ -40,7 +56,11 @@ class LocalDashVideoSource(context: Context) {
     private var retriever: MediaMetadataRetriever? = null
     private var sequentialDecoder: SequentialVideoFrameDecoder? = null
     private var sequentialDecoderUri: Uri? = null
-    private var mediaPlayer: MediaPlayer? = null
+    private var audioPlayer: ExoPlayer? = null
+    private var audioTrackSelector: DefaultTrackSelector? = null
+    private var audioTrackOverrides = emptyMap<Int, TrackSelectionOverride>()
+    private var audioTrackChoices = emptyList<LocalAudioTrackChoice>()
+    private var selectedAudioTrackId: Int? = null
     private var audioPrepared = false
     private var audioErrorMessage: String? = null
     private var frameDecodeErrorMessage: String? = null
@@ -53,6 +73,7 @@ class LocalDashVideoSource(context: Context) {
     private var frameDecodePending = false
     private var frameDecodeToken = 0L
     private var dashPlaybackActive = false
+    private var previewPlaybackActive = false
     private var paused = false
     private var videoUri: Uri? = null
     private var transform = DashVideoTransform()
@@ -73,8 +94,6 @@ class LocalDashVideoSource(context: Context) {
             ) ?: return@synchronized "This video has no frame Android can decode"
             audioErrorMessage = null
             frameDecodeErrorMessage = null
-            val candidatePlayer = createAudioPlayer(uri)
-
             frameDecodeToken++
             frameDecodePending = false
             clearFrames()
@@ -82,7 +101,6 @@ class LocalDashVideoSource(context: Context) {
             resetSequentialDecoder()
             releaseAudioPlayer()
             retriever = candidate
-            mediaPlayer = candidatePlayer
             previewFrame = firstFrame
             currentFrame = firstFrame
             durationMillis = duration
@@ -90,8 +108,10 @@ class LocalDashVideoSource(context: Context) {
             playbackStartedAtMillis = 0L
             lastDecodedAtMillis = 0L
             dashPlaybackActive = false
+            previewPlaybackActive = false
             paused = false
             videoUri = uri
+            prepareAudioPlayer(uri)
             retained = true
             null
         } catch (exception: SecurityException) {
@@ -124,6 +144,7 @@ class LocalDashVideoSource(context: Context) {
         playbackStartedAtMillis = 0L
         lastDecodedAtMillis = 0L
         dashPlaybackActive = false
+        previewPlaybackActive = false
         paused = false
         videoUri = null
     }
@@ -132,18 +153,55 @@ class LocalDashVideoSource(context: Context) {
 
     fun audioError(): String? = synchronized(lock) { audioErrorMessage }
 
+    fun audioTrackChoices(): List<LocalAudioTrackChoice> =
+        synchronized(lock) { audioTrackChoices }
+
+    fun selectedAudioTrackId(): Int? = synchronized(lock) { selectedAudioTrackId }
+
+    fun selectAudioTrack(id: Int): Boolean = synchronized(lock) {
+        val override = audioTrackOverrides[id] ?: return@synchronized false
+        val player = audioPlayer ?: return@synchronized false
+        selectedAudioTrackId = id
+        runOnPlayerThread {
+            if (audioPlayer === player) {
+                audioTrackSelector?.let { selector ->
+                    selector.setParameters(
+                        selector.buildUponParameters()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                            .addOverride(override)
+                            .build(),
+                    )
+                }
+            }
+        }
+        true
+    }
+
     fun frameDecodeError(): String? = synchronized(lock) { frameDecodeErrorMessage }
 
     fun isFrameDecoding(): Boolean = synchronized(lock) { frameDecodePending }
 
+    fun durationMillis(): Long = synchronized(lock) { durationMillis }
+
+    fun playbackPositionMillis(): Long = synchronized(lock) {
+        currentPlaybackPositionLocked().coerceIn(0L, durationMillis)
+    }
+
+    fun seekTo(positionMillis: Long): Boolean = synchronized(lock) {
+        if (retriever == null || durationMillis <= 0L) return@synchronized false
+        seekToLocked(positionMillis)
+        true
+    }
+
+    fun seekBy(offsetMillis: Long): Boolean = synchronized(lock) {
+        if (retriever == null || durationMillis <= 0L) return@synchronized false
+        seekToLocked(currentPlaybackPositionLocked() + offsetMillis)
+        true
+    }
+
     fun isAudioPlaying(): Boolean = synchronized(lock) {
-        val player = mediaPlayer ?: return@synchronized false
-        if (!audioPrepared) return@synchronized false
-        try {
-            player.isPlaying
-        } catch (exception: IllegalStateException) {
-            false
-        }
+        audioPrepared && (dashPlaybackActive || previewPlaybackActive) && !paused
     }
 
     fun updateTransform(next: DashVideoTransform) = synchronized(lock) {
@@ -172,18 +230,27 @@ class LocalDashVideoSource(context: Context) {
             audioErrorMessage = "Choose a video before starting preview playback"
             return@synchronized
         }
+        val wasActive = dashPlaybackActive || previewPlaybackActive
+        previewPlaybackActive = true
         paused = false
-        if (!dashPlaybackActive) {
-            dashPlaybackActive = true
+        if (!wasActive) {
             playbackStartedAtMillis = SystemClock.elapsedRealtime()
             lastDecodedAtMillis = 0L
             currentFrame = previewFrame
         }
-        mediaPlayer?.let(::startAudioLocked)
+        startAudioLocked()
+    }
+
+    fun pausePreviewPlayback() = synchronized(lock) {
+        if (!dashPlaybackActive) {
+            pauseAudioLocked()
+            paused = true
+        }
+        previewPlaybackActive = false
     }
 
     fun stopDashPlayback() = synchronized(lock) {
-        pauseAudioLocked()
+        if (!previewPlaybackActive) pauseAudioLocked()
         dashPlaybackActive = false
     }
 
@@ -197,8 +264,9 @@ class LocalDashVideoSource(context: Context) {
         viewport: RectF,
         advance: Boolean,
         transformOverride: DashVideoTransform? = null,
+        previewPlayback: Boolean = false,
     ) = synchronized(lock) {
-        val frame = if (advance) dashFrame() else previewFrame
+        val frame = if (advance) dashFrame(previewPlayback) else currentFrame ?: previewFrame
         val frameTransform = transformOverride ?: transform
         canvas.save()
         canvas.clipRect(viewport)
@@ -223,27 +291,70 @@ class LocalDashVideoSource(context: Context) {
         canvas.restore()
     }
 
-    private fun dashFrame(): Bitmap? {
+    private fun dashFrame(previewPlayback: Boolean): Bitmap? {
         val source = retriever ?: return null
         val now = SystemClock.elapsedRealtime()
-        if (!dashPlaybackActive) {
+        val alreadyActive = dashPlaybackActive || previewPlaybackActive
+        if (previewPlayback) {
+            previewPlaybackActive = true
+        } else {
             dashPlaybackActive = true
+        }
+        if (!alreadyActive) {
             playbackStartedAtMillis = now
             lastDecodedAtMillis = now
             currentFrame = previewFrame
-            if (!paused) mediaPlayer?.let(::startAudioLocked)
+            if (!paused) startAudioLocked()
         }
         if (paused || durationMillis <= 0L || now - lastDecodedAtMillis < FRAME_INTERVAL_MILLIS) {
             return currentFrame ?: previewFrame
         }
         val position = currentPlaybackPositionLocked() % durationMillis
-        if (!frameDecodePending) {
-            frameDecodePending = true
-            lastDecodedAtMillis = now
-            val requestToken = ++frameDecodeToken
-            frameDecoder.execute {
-                var decodeFailure: String? = null
-                val nextFrame = try {
+        if (!frameDecodePending) requestFrameDecodeLocked(position)
+        return currentFrame ?: previewFrame
+    }
+
+    private fun seekToLocked(positionMillis: Long) {
+        val target = positionMillis.coerceIn(0L, (durationMillis - 1L).coerceAtLeast(0L))
+        playbackPositionMillis = target
+        playbackStartedAtMillis = SystemClock.elapsedRealtime()
+        lastDecodedAtMillis = 0L
+        frameDecodeToken++
+        frameDecodePending = false
+        audioPlayer?.let { player ->
+            runOnPlayerThread {
+                if (audioPlayer === player) player.seekTo(target)
+            }
+        }
+        requestFrameDecodeLocked(target, useMetadataRetriever = true)
+    }
+
+    private fun requestFrameDecodeLocked(
+        positionMillis: Long,
+        useMetadataRetriever: Boolean = false,
+    ) {
+        val source = retriever ?: return
+        if (frameDecodePending) return
+        frameDecodePending = true
+        lastDecodedAtMillis = SystemClock.elapsedRealtime()
+        val requestToken = ++frameDecodeToken
+        frameDecoder.execute {
+            var decodeFailure: String? = null
+            val nextFrame = try {
+                if (useMetadataRetriever) {
+                    synchronized(decodeLock) {
+                        if (retriever === source) {
+                            source.getScaledFrameAtTime(
+                                positionMillis * 1_000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST,
+                                FRAME_WIDTH,
+                                FRAME_HEIGHT,
+                            )
+                        } else {
+                            null
+                        }
+                    }
+                } else {
                     val uri = videoUri ?: throw IOException("The selected video was cleared")
                     if (sequentialDecoderUri != uri) {
                         sequentialDecoder?.close()
@@ -251,41 +362,40 @@ class LocalDashVideoSource(context: Context) {
                         sequentialDecoderUri = uri
                     }
                     checkNotNull(sequentialDecoder)
-                        .decodeAtOrAfter(position * 1_000L)
-                } catch (exception: IOException) {
-                    decodeFailure = exception.localizedMessage
-                    Log.e(TAG, "Could not decode the next video frame", exception)
-                    null
-                } catch (exception: RuntimeException) {
-                    decodeFailure = exception.localizedMessage
-                    Log.e(TAG, "Could not decode a dash video frame", exception)
-                    null
+                        .decodeAtOrAfter(positionMillis * 1_000L)
                 }
-                synchronized(lock) {
-                    if (frameDecodeToken == requestToken) {
-                        frameDecodePending = false
-                        if (retriever === source) {
-                            if (nextFrame == null) {
-                                frameDecodeErrorMessage = decodeFailure
-                                    ?: "Android could not decode a frame at ${position}ms"
-                            } else {
-                                currentFrame?.takeIf { it !== previewFrame }
-                                    ?.takeUnless { it.isRecycled }
-                                    ?.recycle()
-                                currentFrame = nextFrame
-                                frameDecodeErrorMessage = null
-                                lastDecodedAtMillis = SystemClock.elapsedRealtime()
-                            }
+            } catch (exception: IOException) {
+                decodeFailure = exception.localizedMessage
+                Log.e(TAG, "Could not decode the next video frame", exception)
+                null
+            } catch (exception: RuntimeException) {
+                decodeFailure = exception.localizedMessage
+                Log.e(TAG, "Could not decode a dash video frame", exception)
+                null
+            }
+            synchronized(lock) {
+                if (frameDecodeToken == requestToken) {
+                    frameDecodePending = false
+                    if (retriever === source) {
+                        if (nextFrame == null) {
+                            frameDecodeErrorMessage = decodeFailure
+                                ?: "Android could not decode a frame at ${positionMillis}ms"
                         } else {
-                            nextFrame?.recycle()
+                            currentFrame?.takeIf { it !== previewFrame }
+                                ?.takeUnless { it.isRecycled }
+                                ?.recycle()
+                            currentFrame = nextFrame
+                            frameDecodeErrorMessage = null
+                            lastDecodedAtMillis = SystemClock.elapsedRealtime()
                         }
                     } else {
                         nextFrame?.recycle()
                     }
+                } else {
+                    nextFrame?.recycle()
                 }
             }
         }
-        return currentFrame ?: previewFrame
     }
 
     private fun setPaused(next: Boolean) {
@@ -295,102 +405,158 @@ class LocalDashVideoSource(context: Context) {
             paused = true
         } else {
             paused = false
-            if (dashPlaybackActive) {
+            if (dashPlaybackActive || previewPlaybackActive) {
                 playbackStartedAtMillis = SystemClock.elapsedRealtime()
-                mediaPlayer?.let(::startAudioLocked)
+                startAudioLocked()
             }
         }
     }
 
-    private fun createAudioPlayer(uri: Uri): MediaPlayer? {
-        val player = MediaPlayer()
-        return try {
-            player.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+    private fun prepareAudioPlayer(uri: Uri) {
+        runOnPlayerThread {
+            val selector = DefaultTrackSelector(appContext)
+            selector.setParameters(
+                selector.buildUponParameters()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                     .build(),
             )
-            player.setDataSource(appContext, uri)
-            player.isLooping = true
-            player.setOnPreparedListener { prepared ->
-                synchronized(lock) {
-                    if (mediaPlayer !== prepared) return@synchronized
-                    audioPrepared = true
-                    audioErrorMessage = null
-                    if (dashPlaybackActive && !paused) startAudioLocked(prepared)
-                }
-            }
-            player.setOnErrorListener { failed, what, extra ->
-                val message = "Phone audio playback failed ($what/$extra)"
-                synchronized(lock) {
-                    if (mediaPlayer === failed) {
-                        audioPrepared = false
-                        audioErrorMessage = message
+            val player = ExoPlayer.Builder(appContext)
+                .setLooper(Looper.getMainLooper())
+                .setTrackSelector(selector)
+                .build()
+            player.repeatMode = Player.REPEAT_MODE_ONE
+            player.addListener(object : Player.Listener {
+                override fun onTracksChanged(tracks: Tracks) {
+                    synchronized(lock) {
+                        if (audioPlayer !== player) return
+                        updateAudioTracksLocked(tracks)
                     }
                 }
-                Log.e(TAG, message)
-                true
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    synchronized(lock) {
+                        if (audioPlayer !== player) return
+                        audioPrepared = playbackState == Player.STATE_READY
+                        if (audioPrepared && audioTrackChoices.isEmpty()) {
+                            audioErrorMessage = "No playable audio tracks found in this video"
+                        } else if (audioPrepared) {
+                            audioErrorMessage = null
+                        }
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    val message = "Phone audio playback failed: " +
+                        (error.localizedMessage ?: error.errorCodeName)
+                    synchronized(lock) {
+                        if (audioPlayer === player) {
+                            audioPrepared = false
+                            audioErrorMessage = message
+                        }
+                    }
+                    Log.e(TAG, message, error)
+                }
+            })
+            synchronized(lock) {
+                if (videoUri != uri) {
+                    player.release()
+                    return@runOnPlayerThread
+                }
+                audioPlayer = player
+                audioTrackSelector = selector
+                audioPrepared = false
+                audioTrackChoices = emptyList()
+                audioTrackOverrides = emptyMap()
+                selectedAudioTrackId = null
+                audioErrorMessage = null
             }
-            player.prepareAsync()
-            player
-        } catch (exception: SecurityException) {
-            player.release()
-            setAudioSetupError(exception)
-            null
-        } catch (exception: IllegalArgumentException) {
-            player.release()
-            setAudioSetupError(exception)
-            null
-        } catch (exception: IOException) {
-            player.release()
-            setAudioSetupError(exception)
-            null
-        } catch (exception: IllegalStateException) {
-            player.release()
-            setAudioSetupError(exception)
-            null
+            player.setMediaItem(MediaItem.fromUri(uri))
+            player.prepare()
         }
     }
 
-    private fun setAudioSetupError(exception: Exception) {
-        audioErrorMessage = exception.localizedMessage
-            ?: "Phone audio could not be prepared for this video"
-        Log.e(TAG, audioErrorMessage, exception)
+    private fun updateAudioTracksLocked(tracks: Tracks) {
+        val choices = mutableListOf<LocalAudioTrackChoice>()
+        val overrides = mutableMapOf<Int, TrackSelectionOverride>()
+        var id = 0
+        var selectedId: Int? = null
+        tracks.groups.forEach { group ->
+            if (group.type == C.TRACK_TYPE_AUDIO) {
+                for (index in 0 until group.length) {
+                    if (!group.isTrackSupported(index)) continue
+                    val format = group.getTrackFormat(index)
+                    choices += LocalAudioTrackChoice(id, format.audioTrackLabel(choices.size + 1))
+                    overrides[id] = TrackSelectionOverride(
+                        group.mediaTrackGroup,
+                        listOf(index),
+                    )
+                    if (group.isTrackSelected(index)) selectedId = id
+                    id++
+                }
+            }
+        }
+        audioTrackChoices = choices
+        audioTrackOverrides = overrides
+        selectedAudioTrackId = selectedAudioTrackId
+            ?.takeIf(overrides::containsKey)
+            ?: selectedId
+        if (choices.isEmpty() && audioPrepared) {
+            audioErrorMessage = "No playable audio tracks found in this video"
+        } else if (choices.isNotEmpty()) {
+            audioErrorMessage = null
+        }
     }
 
-    private fun startAudioLocked(player: MediaPlayer) {
-        if (!audioPrepared) return
-        try {
-            if (!player.isPlaying) {
-                val position = currentPlaybackPositionLocked()
-                val seekPosition = if (durationMillis > 0L) position % durationMillis else position
-                player.seekTo(seekPosition.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
-                player.start()
-                playbackStartedAtMillis = SystemClock.elapsedRealtime()
+    private fun Format.audioTrackLabel(number: Int): String {
+        val language = language
+            ?.takeIf { it.isNotBlank() && it != "und" }
+            ?.let { Locale.forLanguageTag(it).getDisplayLanguage(Locale.getDefault()) }
+            ?.takeIf { it.isNotBlank() && it != "und" }
+            ?: label?.takeIf(String::isNotBlank)
+            ?: "Track $number"
+        val codec = sampleMimeType
+            ?.substringAfter('/')
+            ?.replace('-', ' ')
+            ?.uppercase(Locale.ROOT)
+        val channels = when (channelCount) {
+            1 -> "Mono"
+            2 -> "Stereo"
+            6 -> "5.1"
+            8 -> "7.1"
+            else -> null
+        }
+        return listOfNotNull(language, codec, channels).joinToString(" · ")
+    }
+
+    private fun startAudioLocked() {
+        val player = audioPlayer ?: return
+        val position = currentPlaybackPositionLocked().let {
+            if (durationMillis > 0L) it % durationMillis else it
+        }
+        runOnPlayerThread {
+            if (audioPlayer === player) {
+                if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
+                    player.seekTo(position)
+                }
+                player.play()
             }
-        } catch (exception: IllegalStateException) {
-            audioErrorMessage = "Phone audio could not start"
-            Log.e(TAG, "Phone audio could not start", exception)
         }
     }
 
     private fun pauseAudioLocked() {
-        if (dashPlaybackActive && !paused && durationMillis > 0L) {
+        if ((dashPlaybackActive || previewPlaybackActive) && !paused && durationMillis > 0L) {
             playbackPositionMillis = currentPlaybackPositionLocked() % durationMillis
         }
-        val player = mediaPlayer ?: return
-        if (!audioPrepared) return
-        try {
-            if (player.isPlaying) player.pause()
-        } catch (exception: IllegalStateException) {
-            audioErrorMessage = "Phone audio could not pause"
-            Log.e(TAG, "Phone audio could not pause", exception)
+        val player = audioPlayer ?: return
+        runOnPlayerThread {
+            if (audioPlayer === player) {
+                player.pause()
+            }
         }
     }
 
     private fun currentPlaybackPositionLocked(): Long {
-        return if (dashPlaybackActive && !paused) {
+        return if ((dashPlaybackActive || previewPlaybackActive) && !paused) {
             playbackPositionMillis +
                 (SystemClock.elapsedRealtime() - playbackStartedAtMillis).coerceAtLeast(0L)
         } else {
@@ -399,9 +565,21 @@ class LocalDashVideoSource(context: Context) {
     }
 
     private fun releaseAudioPlayer() {
-        mediaPlayer?.release()
-        mediaPlayer = null
+        val player = audioPlayer
+        audioPlayer = null
+        audioTrackSelector = null
+        audioTrackOverrides = emptyMap()
+        audioTrackChoices = emptyList()
+        selectedAudioTrackId = null
         audioPrepared = false
+        if (player != null) {
+            runOnPlayerThread { player.release() }
+        }
+    }
+
+    private fun runOnPlayerThread(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action()
+        else playerHandler.post(action)
     }
 
     private fun resetSequentialDecoder() {

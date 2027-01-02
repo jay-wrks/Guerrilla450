@@ -97,18 +97,21 @@ artwork and frame aperture used for the outgoing dash view. Drag to reposition
 and pinch to zoom. **Video size** switches among the current rounded inset,
 halfway expansion, and full dash screen; **Reset fit** restores the rounded
 inset and centered scale. The selected URI and fit adjustments are saved
-locally. When **Video** is selected on the dash, the
-app sequentially decodes and scales video frames to the dash canvas and sends
-them through the existing dash picture encoder, sampling at up to four source
+locally. Poster and moving frames preserve the source video's orientation and
+aspect ratio. The Video page includes a seek timeline with 10-second backward
+and forward controls. When **Video** is selected on the dash, the app sequentially
+decodes and scales video frames to the dash canvas and sends them through the
+existing dash picture encoder, sampling at up to four source
 frames per second. Actual frame rate depends on the device decoder and video
 format; the four-frame rate is a cap, not a guarantee.
 Video frames are not advanced or sent while another dash view is selected.
 This path does not use screen sharing or MediaProjection. It sends picture
-frames only; audio is played locally on the phone when the dash's Video view is
-active, and is not transmitted to the dash. Supported formats depend on
-Android's media decoder. Use **Play preview on phone** to play video and audio in the
-phone preview. Local video/audio playback and delivery to a physical
-motorcycle dash remain unverified.
+frames only; audio is played locally on the phone and is never transmitted to
+the dash. Use **Play preview on phone** to play video and audio independently
+of which dash view is selected. Phone audio uses Media3 independently from the
+dash-frame decoder; an audio-track picker is shown only when more than one
+playable audio track is available. Supported formats depend on Android's media
+decoder. Delivery to a physical motorcycle dash remains unverified.
 
 ## Evidence and scope
 

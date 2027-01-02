@@ -11,6 +11,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import java.io.Closeable
 import java.io.IOException
+import kotlin.math.roundToInt
 
 internal class SequentialVideoFrameDecoder(
     context: Context,
@@ -42,9 +43,17 @@ internal class SequentialVideoFrameDecoder(
             } else {
                 0
             }
+            val sourceWidth = format.getInteger(MediaFormat.KEY_WIDTH)
+            val sourceHeight = format.getInteger(MediaFormat.KEY_HEIGHT)
             val rotated = rotation == 90 || rotation == 270
-            outputWidth = if (rotated) FRAME_HEIGHT else FRAME_WIDTH
-            outputHeight = if (rotated) FRAME_WIDTH else FRAME_HEIGHT
+            val displayWidth = if (rotated) sourceHeight else sourceWidth
+            val displayHeight = if (rotated) sourceWidth else sourceHeight
+            val scale = minOf(
+                FRAME_WIDTH.toFloat() / displayWidth,
+                FRAME_HEIGHT.toFloat() / displayHeight,
+            )
+            outputWidth = (sourceWidth * scale).roundToInt().coerceAtLeast(1)
+            outputHeight = (sourceHeight * scale).roundToInt().coerceAtLeast(1)
             format.setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
@@ -61,9 +70,15 @@ internal class SequentialVideoFrameDecoder(
 
     @Throws(IOException::class)
     fun decodeAtOrAfter(targetTimeUs: Long): Bitmap {
-        if (targetTimeUs < lastOutputTimeUs) restart()
-        val codec = checkNotNull(codec) { "Video decoder is closed" }
         var target = targetTimeUs.coerceAtLeast(0L)
+        when {
+            lastOutputTimeUs < 0L && target > 0L -> {
+                extractor.seekTo(target, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+            target < lastOutputTimeUs ||
+                target - lastOutputTimeUs > MAX_SEQUENTIAL_SEEK_GAP_US -> restart(target)
+        }
+        val codec = checkNotNull(codec) { "Video decoder is closed" }
         var retriedFromBeginning = false
         var steps = 0
         while (steps++ < MAX_DECODE_STEPS) {
@@ -87,7 +102,7 @@ internal class SequentialVideoFrameDecoder(
                 }
                 if (endOfStream) {
                     if (retriedFromBeginning) throw IOException("No video frame decoded")
-                    restart()
+                    restart(0L)
                     target = 0L
                     retriedFromBeginning = true
                 }
@@ -194,10 +209,13 @@ internal class SequentialVideoFrameDecoder(
         }
     }
 
-    private fun restart() {
+    private fun restart(targetTimeUs: Long) {
         val codec = checkNotNull(codec) { "Video decoder is closed" }
         codec.flush()
-        extractor.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        extractor.seekTo(
+            targetTimeUs.coerceAtLeast(0L),
+            MediaExtractor.SEEK_TO_PREVIOUS_SYNC,
+        )
         inputEnded = false
         lastOutputTimeUs = -1L
     }
@@ -218,5 +236,6 @@ internal class SequentialVideoFrameDecoder(
         const val FRAME_HEIGHT = 300
         const val CODEC_TIMEOUT_US = 10_000L
         const val MAX_DECODE_STEPS = 20_000
+        const val MAX_SEQUENTIAL_SEEK_GAP_US = 2_000_000L
     }
 }

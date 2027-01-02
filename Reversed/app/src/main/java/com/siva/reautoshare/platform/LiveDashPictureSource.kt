@@ -256,7 +256,12 @@ class LiveDashPictureSource(context: Context) {
             dashBackgroundDestination,
             dashBackgroundPaint,
         )
-        drawVideoFrame(canvas, advance = advance, transform = transform)
+        drawVideoFrame(
+            canvas,
+            advance = advance,
+            transform = transform,
+            previewPlayback = true,
+        )
         canvas.restoreToCount(save)
     }
 
@@ -1553,6 +1558,7 @@ class LiveDashPictureSource(context: Context) {
         canvas: Canvas,
         advance: Boolean,
         transform: DashVideoTransform? = null,
+        previewPlayback: Boolean = false,
     ) {
         val source = localVideoSource
         if (source == null || source.selectedUri() == null) {
@@ -1566,7 +1572,7 @@ class LiveDashPictureSource(context: Context) {
             DashVideoFitMode.HALF -> RectF(41f, 38.5f, 485f, 296.5f)
             DashVideoFitMode.FULL -> RectF(0f, 0f, 526f, 300f)
         }
-        source.drawFrame(canvas, window, advance, activeTransform)
+        source.drawFrame(canvas, window, advance, activeTransform, previewPlayback)
         val border = paint().apply {
             color = Color.WHITE
             alpha = 150

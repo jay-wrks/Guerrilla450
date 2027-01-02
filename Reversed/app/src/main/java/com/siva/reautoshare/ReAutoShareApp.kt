@@ -54,6 +54,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -123,6 +124,7 @@ import com.siva.reautoshare.platform.shouldReconnectSavedBike
 import com.siva.reautoshare.platform.DashInputController
 import com.siva.reautoshare.platform.DashVideoFitMode
 import com.siva.reautoshare.platform.DashVideoTransform
+import com.siva.reautoshare.platform.LocalAudioTrackChoice
 import com.siva.reautoshare.platform.DashDisplayView
 import com.siva.reautoshare.platform.DashSessionRuntimeHolder
 import com.siva.reautoshare.platform.DashProtocolClient
@@ -642,13 +644,23 @@ private fun MainNavigation(
     var videoRevision by remember { mutableIntStateOf(0) }
     var videoLoadError by rememberSaveable { mutableStateOf<String?>(null) }
     var videoAudioError by remember { mutableStateOf<String?>(null) }
+    var videoAudioTracks by remember { mutableStateOf(emptyList<LocalAudioTrackChoice>()) }
+    var selectedVideoAudioTrackId by remember { mutableStateOf<Int?>(null) }
     var videoFrameError by remember { mutableStateOf<String?>(null) }
     var videoFrameDecoding by remember { mutableStateOf(false) }
+    var videoDurationMillis by remember { mutableStateOf(0L) }
+    var videoPlaybackPositionMillis by remember { mutableStateOf(0L) }
     LaunchedEffect(sessionRuntime.localVideoSource) {
         while (isActive) {
             videoAudioError = sessionRuntime.localVideoSource.audioError()
+            videoAudioTracks = sessionRuntime.localVideoSource.audioTrackChoices()
+            selectedVideoAudioTrackId =
+                sessionRuntime.localVideoSource.selectedAudioTrackId()
             videoFrameError = sessionRuntime.localVideoSource.frameDecodeError()
             videoFrameDecoding = sessionRuntime.localVideoSource.isFrameDecoding()
+            videoDurationMillis = sessionRuntime.localVideoSource.durationMillis()
+            videoPlaybackPositionMillis =
+                sessionRuntime.localVideoSource.playbackPositionMillis()
             delay(500L)
         }
     }
@@ -1423,8 +1435,12 @@ private fun MainNavigation(
                         sessionRuntime.localVideoSource.selectedUri()?.toString() == selectedVideo,
                     loadError = videoLoadError,
                     audioError = videoAudioError,
+                    audioTracks = videoAudioTracks,
+                    selectedAudioTrackId = selectedVideoAudioTrackId,
                     frameError = videoFrameError,
                     frameDecoding = videoFrameDecoding,
+                    durationMillis = videoDurationMillis,
+                    playbackPositionMillis = videoPlaybackPositionMillis,
                     previewSource = dashPictureSource,
                     videoRevision = videoRevision,
                     zoom = videoZoom,
@@ -1460,8 +1476,23 @@ private fun MainNavigation(
                         if (playing) {
                             sessionRuntime.localVideoSource.startPreviewPlayback()
                         } else {
-                            sessionRuntime.localVideoSource.pausePlayback()
+                            sessionRuntime.localVideoSource.pausePreviewPlayback()
                         }
+                    },
+                    onSeekTo = { position ->
+                        if (sessionRuntime.localVideoSource.seekTo(position)) {
+                            videoPlaybackPositionMillis =
+                                sessionRuntime.localVideoSource.playbackPositionMillis()
+                        }
+                    },
+                    onSeekBy = { offset ->
+                        if (sessionRuntime.localVideoSource.seekBy(offset)) {
+                            videoPlaybackPositionMillis =
+                                sessionRuntime.localVideoSource.playbackPositionMillis()
+                        }
+                    },
+                    onAudioTrackSelected = { trackId ->
+                        sessionRuntime.localVideoSource.selectAudioTrack(trackId)
                     },
                 )
                 else -> when {
@@ -1909,8 +1940,12 @@ private fun VideoScreen(
     hasVideo: Boolean,
     loadError: String?,
     audioError: String?,
+    audioTracks: List<LocalAudioTrackChoice>,
+    selectedAudioTrackId: Int?,
     frameError: String?,
     frameDecoding: Boolean,
+    durationMillis: Long,
+    playbackPositionMillis: Long,
     previewSource: LiveDashPictureSource,
     videoRevision: Int,
     zoom: Float,
@@ -1921,9 +1956,21 @@ private fun VideoScreen(
     onFitModeChange: (DashVideoFitMode) -> Unit,
     onChooseVideo: () -> Unit,
     onPreviewPlaybackChange: (Boolean) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onSeekBy: (Long) -> Unit,
+    onAudioTrackSelected: (Int) -> Unit,
 ) {
     var previewPlaying by rememberSaveable(videoRevision) { mutableStateOf(false) }
     var previewFrameTick by remember(videoRevision) { mutableIntStateOf(0) }
+    var timelineFraction by remember(videoRevision) { mutableFloatStateOf(0f) }
+    var scrubbingTimeline by remember(videoRevision) { mutableStateOf(false) }
+    var audioTrackMenuExpanded by remember(videoRevision) { mutableStateOf(false) }
+    LaunchedEffect(playbackPositionMillis, durationMillis, scrubbingTimeline) {
+        if (!scrubbingTimeline && durationMillis > 0L) {
+            timelineFraction =
+                (playbackPositionMillis.toFloat() / durationMillis).coerceIn(0f, 1f)
+        }
+    }
     LaunchedEffect(hasVideo, previewPlaying) {
         if (hasVideo && previewPlaying) {
             while (isActive) {
@@ -1971,6 +2018,78 @@ private fun VideoScreen(
                     DashVideoTransform(zoom, panX, panY, fitMode),
                     advance = previewPlaying,
                 )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                formatVideoTime(
+                    playbackPositionMillis,
+                    includeHours = durationMillis >= 3_600_000L,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                formatVideoTime(durationMillis),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        if (audioTracks.size > 1) {
+            val selectedTrack = audioTracks.firstOrNull { it.id == selectedAudioTrackId }
+            Box {
+                OutlinedButton(
+                    onClick = { audioTrackMenuExpanded = true },
+                    enabled = hasVideo,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Audio track: ${selectedTrack?.label ?: "Select"}")
+                }
+                DropdownMenu(
+                    expanded = audioTrackMenuExpanded,
+                    onDismissRequest = { audioTrackMenuExpanded = false },
+                ) {
+                    audioTracks.forEach { track ->
+                        DropdownMenuItem(
+                            text = { Text(track.label) },
+                            onClick = {
+                                onAudioTrackSelected(track.id)
+                                audioTrackMenuExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = { onSeekBy(-10_000L) },
+                enabled = hasVideo && durationMillis > 0L,
+            ) {
+                Text("-10s")
+            }
+            Slider(
+                value = timelineFraction,
+                onValueChange = {
+                    scrubbingTimeline = true
+                    timelineFraction = it
+                },
+                onValueChangeFinished = {
+                    onSeekTo((timelineFraction * durationMillis).toLong())
+                    scrubbingTimeline = false
+                },
+                enabled = hasVideo && durationMillis > 0L,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = { onSeekBy(10_000L) },
+                enabled = hasVideo && durationMillis > 0L,
+            ) {
+                Text("+10s")
             }
         }
         Text("Video size", style = MaterialTheme.typography.titleMedium)
@@ -2052,6 +2171,19 @@ private fun VideoScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+private fun formatVideoTime(millis: Long, includeHours: Boolean = false): String {
+    val totalSeconds = millis.coerceAtLeast(0L) / 1_000L
+    val seconds = (totalSeconds % 60L).toString().padStart(2, '0')
+    val totalMinutes = totalSeconds / 60L
+    val minutes = totalMinutes % 60L
+    val hours = totalMinutes / 60L
+    return if (hours > 0L || includeHours) {
+        "$hours:${minutes.toString().padStart(2, '0')}:$seconds"
+    } else {
+        "$totalMinutes:$seconds"
     }
 }
 
