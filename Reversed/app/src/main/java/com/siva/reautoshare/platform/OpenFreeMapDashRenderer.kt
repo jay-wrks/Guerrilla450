@@ -90,8 +90,8 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         canvas.drawColor(MAP_BACKGROUND)
         canvas.save()
         canvas.clipRect(0f, 0f, viewportWidth, viewportHeight)
-        canvas.rotate(-(bearing ?: 0f), viewportWidth / 2f, mapCenterY)
         perspective?.let(canvas::concat)
+        canvas.rotate(-(bearing ?: 0f), viewportWidth / 2f, mapCenterY)
         drawTiles(canvas, center.first, center.second, level, viewportWidth, viewportHeight, mapCenterY)
         if (route != null) {
             drawRoute(
@@ -127,8 +127,8 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 mapCenterY,
             )
             val position = floatArrayOf(projectedPosition.first, projectedPosition.second)
-            perspective?.mapPoints(position)
             rotateScreenPoint(position, bearing, viewportWidth / 2f, mapCenterY)
+            perspective?.mapPoints(position)
             drawNavigationPosition(canvas, position[0], position[1])
         } else if (cameraCenter == null) {
             drawPositionAt(canvas, viewportWidth / 2f, mapCenterY, bearing)
@@ -838,7 +838,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         const val CAPTION_BACKGROUND = 0xEFFFFFFF.toInt()
         const val NAVIGATION_BANNER = 0xF7FFFFFF.toInt()
         const val FOLLOW_POSITION_Y = 0.70f
-        const val PERSPECTIVE_TOP_INSET = 0.15f
+        const val PERSPECTIVE_TOP_INSET = 0.28f
         const val MOVING_SPEED_METERS_PER_SECOND = 1.0f
         const val ROUTE_SNAP_METERS = 60.0
         const val LABEL_ACCENT = 0xFFD42C3A.toInt()

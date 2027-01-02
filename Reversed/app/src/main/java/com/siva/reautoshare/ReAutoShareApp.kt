@@ -118,6 +118,7 @@ import com.siva.reautoshare.platform.BluetoothWatcher
 import com.siva.reautoshare.platform.BikeConnectionController
 import com.siva.reautoshare.platform.BikeConnectionSnapshot
 import com.siva.reautoshare.platform.DashInputController
+import com.siva.reautoshare.platform.DashDisplayView
 import com.siva.reautoshare.platform.DashSessionRuntimeHolder
 import com.siva.reautoshare.platform.DashProtocolClient
 import com.siva.reautoshare.platform.DashProtocolPhase
@@ -1383,12 +1384,22 @@ private fun MainNavigation(
                     frameRate = dashFrameRate,
                     previewProtocol = localPreviewProtocolState,
                     previewSource = dashPictureSource,
+                    destinationLabel = plannedNavigation?.destination?.label
+                        ?: importedRoute?.ways?.getOrNull(selectedRouteWayIndex ?: -1)?.name,
                     onPreviewButton = { code ->
                         if (dashConnection.protocolReady || dashProtocol.snapshot().signedIn) {
                             dashInputController.hear(code)
                             dashPictureSource.updateDisplay(dashInputController.snapshot())
                         } else {
                             localDashSimulator.sendButton(code)
+                        }
+                    },
+                    onOpenDestination = {
+                        if (dashServiceOwned || DashKeepAliveService.isRunning) {
+                            DashKeepAliveService.selectView(context, DashDisplayView.MAP)
+                        } else {
+                            dashInputController.selectView(DashDisplayView.MAP)
+                            dashPictureSource.updateDisplay(dashInputController.snapshot())
                         }
                     },
                     onToggleDash = { if (dashEnabled) stopDash() else startDash() },
@@ -2856,7 +2867,9 @@ private fun DashScreen(
     frameRate: Int,
     previewProtocol: DashProtocolSnapshot,
     previewSource: LiveDashPictureSource,
+    destinationLabel: String?,
     onPreviewButton: (Int) -> Unit,
+    onOpenDestination: () -> Unit,
     onToggleDash: () -> Unit,
     bikePictureTransfer: DashPictureTransferSnapshot,
     screenSharing: Boolean,
@@ -3102,6 +3115,20 @@ private fun DashScreen(
                 protocolHelp,
                 color = Color(0xFF9CA4B7),
                 style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        destinationLabel?.let { label ->
+            ActionCard(
+                title = "Destination selected",
+                subtitle = label,
+                trailing = {
+                    Icon(
+                        Icons.Filled.ChevronRight,
+                        contentDescription = "Open Maps on dash",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                onClick = onOpenDestination,
             )
         }
     }
