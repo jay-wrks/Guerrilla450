@@ -1,0 +1,50 @@
+plugins {
+    id "com.android.application"
+    id "org.jetbrains.kotlin.android"
+    id "org.jetbrains.kotlin.plugin.compose"
+}
+
+android {
+    namespace "com.jay.venom"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.jay.venom"
+        minSdk 29
+        targetSdk 36
+        versionCode 44
+        versionName "1.30.1"
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+        compose true
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    implementation "androidx.activity:activity-compose:1.8.2"
+    implementation "androidx.compose.foundation:foundation:1.8.3"
+    implementation "androidx.compose.material:material-icons-extended:1.7.8"
+    implementation "androidx.compose.material3:material3:1.3.2"
+    implementation "androidx.compose.runtime:runtime-saveable:1.8.3"
+    implementation "androidx.compose.ui:ui:1.8.3"
+    implementation "androidx.compose.ui:ui-tooling-preview:1.8.3"
+    implementation "androidx.media3:media3-exoplayer:1.5.1"
+    testImplementation "junit:junit:4.13.2"
+}
