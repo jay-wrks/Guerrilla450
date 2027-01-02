@@ -68,9 +68,11 @@ next turn and remaining distance.
 
 ## Background bike dash
 
-When a bike is connected (or saved auto-reconnect is enabled), the app starts
-an ongoing foreground service that retains the bike connection, navigation
-route, GPS, and dash-picture stream after the app UI is dismissed. Its
+When a route is active or a bike is connected (or saved auto-reconnect is
+enabled), the app starts an ongoing foreground service that retains navigation
+and GPS after the app UI is dismissed. The selected route is restored in Preview
+when the app is reopened; when a bike is connected, the service also retains its
+connection and dash-picture stream. Its
 notification can switch the dash between Maps, Music, and YouTube, or
 disconnect the bike. Allow location and notification permissions for this
 behavior; a foreground-service notification is subject to Android notification

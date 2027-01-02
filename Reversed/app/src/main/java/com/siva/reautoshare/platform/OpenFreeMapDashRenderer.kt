@@ -130,6 +130,23 @@ internal class OpenFreeMapDashRenderer(context: Context) {
             rotateScreenPoint(position, bearing, viewportWidth / 2f, mapCenterY)
             perspective?.mapPoints(position)
             drawNavigationPosition(canvas, position[0], position[1])
+            route?.let {
+                drawUpcomingTurnRibbon(
+                    canvas,
+                    it,
+                    progress,
+                    guidance,
+                    center.first,
+                    center.second,
+                    worldSize,
+                    level,
+                    viewportWidth,
+                    viewportHeight,
+                    mapCenterY,
+                    bearing,
+                    perspective,
+                )
+            }
         } else if (cameraCenter == null) {
             drawPositionAt(canvas, viewportWidth / 2f, mapCenterY, bearing)
         } else {
@@ -419,20 +436,192 @@ internal class OpenFreeMapDashRenderer(context: Context) {
     }
 
     private fun drawNavigationPosition(canvas: Canvas, x: Float, y: Float) {
+        fill.color = NAVIGATION_MARKER_SHADOW
+        canvas.drawCircle(x, y + 2f, 17f, fill)
         fill.color = POSITION_HALO
-        canvas.drawCircle(x, y + 1f, 15f, fill)
+        canvas.drawCircle(x, y, 15f, fill)
         val arrow = Path().apply {
-            moveTo(x, y - 17f)
-            lineTo(x - 11f, y + 12f)
-            lineTo(x, y + 7f)
-            lineTo(x + 11f, y + 12f)
+            moveTo(x, y - 19f)
+            quadTo(x - 1f, y - 19f, x - 2f, y - 16f)
+            lineTo(x - 13f, y + 11f)
+            quadTo(x - 15f, y + 16f, x - 10f, y + 14f)
+            lineTo(x - 2f, y + 9f)
+            quadTo(x, y + 8f, x + 2f, y + 9f)
+            lineTo(x + 10f, y + 14f)
+            quadTo(x + 15f, y + 16f, x + 13f, y + 11f)
+            lineTo(x + 2f, y - 16f)
+            quadTo(x + 1f, y - 19f, x, y - 19f)
             close()
         }
-        stroke.color = Color.WHITE
-        stroke.strokeWidth = 5f
-        canvas.drawPath(arrow, stroke)
-        fill.color = ROUTE_BLUE
+        fill.color = POSITION_FILL
         canvas.drawPath(arrow, fill)
+        stroke.color = Color.WHITE
+        stroke.strokeWidth = 2.5f
+        canvas.drawPath(arrow, stroke)
+        stroke.color = NAVIGATION_MARKER_HIGHLIGHT
+        stroke.strokeWidth = 1.5f
+        canvas.drawLine(x, y - 10f, x, y + 3f, stroke)
+    }
+
+    private fun drawUpcomingTurnRibbon(
+        canvas: Canvas,
+        route: GpxRoute.Way,
+        progress: GpxRouteProgress?,
+        guidance: String?,
+        centerX: Double,
+        centerY: Double,
+        worldSize: Double,
+        zoom: Int,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        mapCenterY: Float,
+        bearing: Float?,
+        perspective: Matrix?,
+    ) {
+        if (progress == null || progress.offRouteMeters > ROUTE_SNAP_METERS) return
+        val instruction = guidance ?: return
+        val lowercase = instruction.lowercase()
+        val roadName = instruction.substringAfter(" onto ", "")
+            .substringBefore(" · ")
+            .takeIf { it.isNotBlank() }
+            ?: return
+        val distanceText = instruction.substringAfter(" · ", "")
+            .substringBeforeLast(" away", "")
+            .split(' ')
+        val distanceValue = distanceText.firstOrNull()
+            ?.replace(',', '.')
+            ?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+            ?: return
+        val distanceMeters = when (distanceText.getOrNull(1)?.lowercase()) {
+            "m" -> distanceValue
+            "km" -> distanceValue * 1_000.0
+            "mi" -> distanceValue * 1_609.344
+            "yd" -> distanceValue * 0.9144
+            else -> return
+        }
+        val maneuverDistance = (progress.alongMeters + distanceMeters)
+            .coerceIn(0.0, route.lengthMeters)
+        val ribbonDistance = (maneuverDistance + TURN_RIBBON_OFFSET_METERS)
+            .coerceIn(0.0, route.lengthMeters)
+        val beforePoint = routePointAtDistance(
+            route,
+            (ribbonDistance - TURN_RIBBON_TANGENT_METERS).coerceAtLeast(0.0),
+        ) ?: return
+        val afterPoint = routePointAtDistance(
+            route,
+            (ribbonDistance + TURN_RIBBON_TANGENT_METERS).coerceAtMost(route.lengthMeters),
+        ) ?: return
+        val ribbonPoint = routePointAtDistance(route, ribbonDistance) ?: return
+
+        fun transformedPoint(point: Pair<Double, Double>): FloatArray {
+            val projected = screenPoint(
+                point.first,
+                point.second,
+                centerX,
+                centerY,
+                worldSize,
+                zoom,
+                viewportWidth,
+                viewportHeight,
+                mapCenterY,
+            )
+            return floatArrayOf(projected.first, projected.second).also {
+                rotateScreenPoint(it, bearing, viewportWidth / 2f, mapCenterY)
+                perspective?.mapPoints(it)
+            }
+        }
+
+        val before = transformedPoint(beforePoint)
+        val after = transformedPoint(afterPoint)
+        val position = transformedPoint(ribbonPoint)
+        if (position[0] !in 0f..viewportWidth || position[1] !in 0f..viewportHeight) return
+
+        var angle = Math.toDegrees(
+            kotlin.math.atan2(
+                (after[1] - before[1]).toDouble(),
+                (after[0] - before[0]).toDouble(),
+            ),
+        ).toFloat()
+        if (angle > 90f) angle -= 180f
+        if (angle < -90f) angle += 180f
+
+        label.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        label.textSize = TURN_RIBBON_TEXT_SIZE
+        val maxTextWidth = viewportWidth * TURN_RIBBON_MAX_WIDTH_FRACTION - TURN_RIBBON_ICON_SPACE
+        val fittedRoadName = fitRibbonText(roadName, maxTextWidth)
+        val ribbonWidth = (label.measureText(fittedRoadName) + TURN_RIBBON_ICON_SPACE)
+            .coerceAtMost(viewportWidth * TURN_RIBBON_MAX_WIDTH_FRACTION)
+            .coerceAtLeast(TURN_RIBBON_MIN_WIDTH)
+        val saved = canvas.save()
+        canvas.rotate(angle, position[0], position[1])
+        fill.color = TURN_RIBBON_COLOR
+        canvas.drawRoundRect(
+            RectF(
+                position[0] - ribbonWidth / 2f,
+                position[1] - TURN_RIBBON_HEIGHT / 2f,
+                position[0] + ribbonWidth / 2f,
+                position[1] + TURN_RIBBON_HEIGHT / 2f,
+            ),
+            TURN_RIBBON_RADIUS,
+            TURN_RIBBON_RADIUS,
+            fill,
+        )
+        drawRibbonTurnArrow(canvas, lowercase, position[0] - ribbonWidth / 2f + 13f, position[1])
+        label.color = Color.WHITE
+        label.textAlign = Paint.Align.LEFT
+        canvas.drawText(
+            fittedRoadName,
+            position[0] - ribbonWidth / 2f + TURN_RIBBON_ICON_SPACE,
+            position[1] + TURN_RIBBON_TEXT_SIZE * 0.35f,
+            label,
+        )
+        canvas.restoreToCount(saved)
+    }
+
+    private fun fitRibbonText(text: String, maxWidth: Float): String {
+        if (label.measureText(text) <= maxWidth) return text
+        var end = text.length
+        while (end > 1 && label.measureText(text, 0, end) > maxWidth - label.measureText("…")) {
+            end--
+        }
+        return text.substring(0, end).trimEnd() + "…"
+    }
+
+    private fun drawRibbonTurnArrow(canvas: Canvas, instruction: String, x: Float, y: Float) {
+        val arrow = Path().apply {
+            when {
+                "u-turn" in instruction || "u turn" in instruction -> {
+                    moveTo(x + 4f, y + 5f)
+                    lineTo(x + 4f, y - 3f)
+                    lineTo(x - 4f, y - 3f)
+                    lineTo(x - 4f, y + 4f)
+                    moveTo(x - 7f, y)
+                    lineTo(x - 4f, y + 4f)
+                    lineTo(x - 1f, y)
+                }
+                "left" in instruction -> {
+                    moveTo(x + 5f, y + 5f)
+                    lineTo(x + 5f, y - 3f)
+                    lineTo(x - 4f, y - 3f)
+                    moveTo(x - 7f, y - 6f)
+                    lineTo(x - 4f, y - 3f)
+                    lineTo(x - 1f, y - 6f)
+                }
+                "right" in instruction -> {
+                    moveTo(x - 5f, y + 5f)
+                    lineTo(x - 5f, y - 3f)
+                    lineTo(x + 4f, y - 3f)
+                    moveTo(x + 1f, y - 6f)
+                    lineTo(x + 4f, y - 3f)
+                    lineTo(x + 7f, y - 6f)
+                }
+                else -> return
+            }
+        }
+        stroke.color = Color.WHITE
+        stroke.strokeWidth = 2f
+        canvas.drawPath(arrow, stroke)
         fill.color = Color.WHITE
         canvas.drawCircle(x, y + 2f, 2f, fill)
     }
@@ -835,12 +1024,23 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         const val DESTINATION_FILL = 0xFFD42C3A.toInt()
         const val POSITION_HALO = Color.WHITE
         const val POSITION_FILL = 0xFFD42C3A.toInt()
+        const val NAVIGATION_MARKER_SHADOW = 0x55000000
+        const val NAVIGATION_MARKER_HIGHLIGHT = 0xFFFFDADD.toInt()
         const val CAPTION_BACKGROUND = 0xEFFFFFFF.toInt()
         const val NAVIGATION_BANNER = 0xF7FFFFFF.toInt()
         const val FOLLOW_POSITION_Y = 0.70f
         const val PERSPECTIVE_TOP_INSET = 0.28f
         const val MOVING_SPEED_METERS_PER_SECOND = 1.0f
         const val ROUTE_SNAP_METERS = 60.0
+        const val TURN_RIBBON_OFFSET_METERS = 8.0
+        const val TURN_RIBBON_TANGENT_METERS = 6.0
+        const val TURN_RIBBON_HEIGHT = 23f
+        const val TURN_RIBBON_RADIUS = 5f
+        const val TURN_RIBBON_TEXT_SIZE = 12f
+        const val TURN_RIBBON_ICON_SPACE = 29f
+        const val TURN_RIBBON_MIN_WIDTH = 90f
+        const val TURN_RIBBON_MAX_WIDTH_FRACTION = 0.74f
+        const val TURN_RIBBON_COLOR = 0xFFD42C3A.toInt()
         const val LABEL_ACCENT = 0xFFD42C3A.toInt()
         const val LABEL_TEXT = 0xFF242A30.toInt()
         const val LABEL_MUTED = 0xFF5E6872.toInt()

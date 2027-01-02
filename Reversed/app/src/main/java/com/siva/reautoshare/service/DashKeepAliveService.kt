@@ -80,11 +80,6 @@ class DashKeepAliveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val screenShareRequest = intent?.action == ACTION_SHARE_SCREEN
         startForegroundCompat(screenShareRequest || runtime?.screenMirror?.isActive == true)
-        if (!LocalSettingsStore(this).dashEnabled()) {
-            stopSession()
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
         if (intent?.action == ACTION_STOP) {
             stopSession()
             stopSelf(startId)
@@ -93,7 +88,14 @@ class DashKeepAliveService : Service() {
 
         if (runtime == null) {
             runtime = DashSessionRuntimeHolder.get(this)
-            val session = checkNotNull(runtime)
+        }
+        val session = checkNotNull(runtime)
+        if (!session.settingsStore.dashEnabled() && session.plannedNavigation == null) {
+            stopSession()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (serviceScope == null) {
             gpsUnavailable = !session.liveDashGps.start()
             if (gpsUnavailable) {
                 Log.e(TAG, "Background dash started without live GPS updates")
@@ -166,7 +168,7 @@ class DashKeepAliveService : Service() {
         var observedNavigation: PlannedNavigation? = null
         var previousView: DashDisplayView? = null
         while (serviceScope?.isActive == true) {
-            if (!session.settingsStore.dashEnabled()) {
+            if (!session.settingsStore.dashEnabled() && session.plannedNavigation == null) {
                 stopSelf()
                 return
             }
@@ -235,7 +237,8 @@ class DashKeepAliveService : Service() {
 
             val bike = session.bikeConnectionController.snapshot()
             val network = session.bikeConnectionController.currentNetwork()
-            if (network != null &&
+            if (session.settingsStore.dashEnabled() &&
+                network != null &&
                 bike.phase == com.siva.reautoshare.platform.BikeConnectionPhase.WIFI_CONNECTED
             ) {
                 session.dashProtocol.start(
@@ -245,7 +248,8 @@ class DashKeepAliveService : Service() {
                 )
             } else {
                 session.dashProtocol.stop(
-                    preserveReconnect = bike.phase in setOf(
+                    preserveReconnect = session.settingsStore.dashEnabled() &&
+                        bike.phase in setOf(
                         com.siva.reautoshare.platform.BikeConnectionPhase.CONNECTING,
                         com.siva.reautoshare.platform.BikeConnectionPhase.LOST,
                         com.siva.reautoshare.platform.BikeConnectionPhase.RETRYING,
@@ -557,7 +561,11 @@ class DashKeepAliveService : Service() {
             private set
 
         fun start(context: Context): Boolean {
-            if (!LocalSettingsStore(context).dashEnabled()) return false
+            if (!LocalSettingsStore(context).dashEnabled() &&
+                !DashSessionRuntimeHolder.hasActiveNavigation()
+            ) {
+                return false
+            }
             if (context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) !=
                     PackageManager.PERMISSION_GRANTED &&
                 context.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) !=

@@ -39,4 +39,12 @@ object DashSessionRuntimeHolder {
         session ?: synchronized(this) {
             session ?: DashSessionRuntime(context).also { session = it }
         }
+
+    fun release(runtime: DashSessionRuntime) {
+        synchronized(this) {
+            if (session === runtime) session = null
+        }
+    }
+
+    fun hasActiveNavigation(): Boolean = session?.plannedNavigation != null
 }

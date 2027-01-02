@@ -284,7 +284,9 @@ fun ReAutoShareApp(
     val sessionRuntime = remember { DashSessionRuntimeHolder.get(context) }
     val liveDashGps = sessionRuntime.liveDashGps
     var currentGps by remember { mutableStateOf(liveDashGps.snapshot()) }
-    var plannedNavigation by remember { mutableStateOf<PlannedNavigation?>(null) }
+    var plannedNavigation by remember {
+        mutableStateOf(sessionRuntime.plannedNavigation)
+    }
     LaunchedEffect(plannedNavigation) {
         sessionRuntime.plannedNavigation = plannedNavigation
     }
@@ -421,6 +423,10 @@ fun ReAutoShareApp(
                     },
                     onStopNavigation = {
                         plannedNavigation = null
+                        sessionRuntime.plannedNavigation = null
+                        if (!sessionRuntime.settingsStore.dashEnabled()) {
+                            DashKeepAliveService.stop(context)
+                        }
                         onMessage("Route guidance stopped")
                     },
                     onMessage = onMessage,
@@ -470,6 +476,7 @@ fun ReAutoShareApp(
                     },
                     onClearImportedRoute = onClearImportedRoute,
                     onStartNavigation = {
+                        sessionRuntime.plannedNavigation = it
                         plannedNavigation = it
                         onMessage("Route ready to follow to ${it.destination.name}")
                     },
@@ -886,7 +893,18 @@ private fun MainNavigation(
             dashConnection = liveDashState.connection()
             bikeConnection = bikeConnectionController.snapshot()
             val network = bikeConnectionController.currentNetwork()
-            val previewEligible = currentDashEnabled && !dashProtocol.snapshot().signedIn
+            val protocolSnapshot = dashProtocol.snapshot()
+            val protocolPhase = protocolSnapshot.phase
+            val bikePictureStreamActive = dashConnection.protocolReady ||
+                protocolSnapshot.signedIn ||
+                protocolPhase in setOf(
+                    DashProtocolPhase.PICTURE_OPEN,
+                    DashProtocolPhase.PICTURE_PENDING,
+                    DashProtocolPhase.PICTURE_PARTIAL,
+                    DashProtocolPhase.PICTURE_CONFIRMED,
+                )
+            val previewEligible = currentDashEnabled &&
+                !bikePictureStreamActive
             if (!previewEligible) localPreviewAttempted = false
             if (previewEligible && !localDashSimulator.snapshot().running &&
                 !localPreviewAttempted
@@ -1096,10 +1114,20 @@ private fun MainNavigation(
             delay(500L)
         }
     }
-    val pictureFlowActive = !dashServiceOwned && (dashProtocolState.phase == DashProtocolPhase.PICTURE_OPEN ||
-        dashProtocolState.phase == DashProtocolPhase.PICTURE_PENDING ||
-        dashProtocolState.phase == DashProtocolPhase.PICTURE_PARTIAL ||
-        dashProtocolState.phase == DashProtocolPhase.PICTURE_CONFIRMED)
+    val imageStreamPhases = setOf(
+        DashProtocolPhase.PICTURE_OPEN,
+        DashProtocolPhase.PICTURE_PENDING,
+        DashProtocolPhase.PICTURE_PARTIAL,
+        DashProtocolPhase.PICTURE_CONFIRMED,
+    )
+    val localPreviewPictureFlowActive = !dashProtocolState.signedIn &&
+        dashProtocolState.phase !in imageStreamPhases &&
+        localDashState.running &&
+        localPreviewProtocolState.phase in imageStreamPhases
+    val pictureFlowActive = !dashServiceOwned &&
+        !DashKeepAliveService.isRunning &&
+        dashProtocolState.phase in imageStreamPhases &&
+        !localPreviewPictureFlowActive
     LaunchedEffect(pictureFlowActive, dashProtocolSession, dashServiceOwned) {
         if (pictureFlowActive) {
             val encoder = runCatching {
@@ -1128,6 +1156,11 @@ private fun MainNavigation(
                         ) {
                             break
                         }
+                        if (dashProtocol.snapshot().signedIn ||
+                            dashConnection.protocolReady
+                        ) {
+                            break
+                        }
                         val now = System.nanoTime() / 1_000_000L
                         if (dashProtocol.mayDrawPicture(now, dashProtocolSession)) {
                             encoder.draw()
@@ -1150,12 +1183,6 @@ private fun MainNavigation(
             }
         }
     }
-    val localPreviewPictureFlowActive = localDashState.running && (
-        localPreviewProtocolState.phase == DashProtocolPhase.PICTURE_OPEN ||
-            localPreviewProtocolState.phase == DashProtocolPhase.PICTURE_PENDING ||
-            localPreviewProtocolState.phase == DashProtocolPhase.PICTURE_PARTIAL ||
-            localPreviewProtocolState.phase == DashProtocolPhase.PICTURE_CONFIRMED
-        )
     LaunchedEffect(localPreviewPictureFlowActive, localPreviewProtocolSession) {
         if (localPreviewPictureFlowActive) {
             val encoder = runCatching {
@@ -1228,9 +1255,12 @@ private fun MainNavigation(
             }
             localPreviewProtocol.onDashButton = null
             localPreviewProtocol.close()
-            localDashSimulator.close()
             if (!DashKeepAliveService.isRunning && !currentDashServiceOwned) {
+                localDashSimulator.close()
                 bikeConnectionController.close()
+                DashSessionRuntimeHolder.release(sessionRuntime)
+            } else {
+                localDashSimulator.stop()
             }
         }
     }
@@ -1387,12 +1417,8 @@ private fun MainNavigation(
                     destinationLabel = plannedNavigation?.destination?.label
                         ?: importedRoute?.ways?.getOrNull(selectedRouteWayIndex ?: -1)?.name,
                     onPreviewButton = { code ->
-                        if (dashConnection.protocolReady || dashProtocol.snapshot().signedIn) {
-                            dashInputController.hear(code)
-                            dashPictureSource.updateDisplay(dashInputController.snapshot())
-                        } else {
-                            localDashSimulator.sendButton(code)
-                        }
+                        dashInputController.hear(code)
+                        dashPictureSource.updateDisplay(dashInputController.snapshot())
                     },
                     onOpenDestination = {
                         if (dashServiceOwned || DashKeepAliveService.isRunning) {
@@ -1573,6 +1599,11 @@ private fun MainNavigation(
                     onClearRoute = onClearImportedRoute,
                     onStartNavigation = { navigation ->
                         onStartNavigation(navigation)
+                        dashServiceOwned = DashKeepAliveService.isRunning ||
+                            DashKeepAliveService.start(context)
+                        if (!dashServiceOwned) {
+                            onMessage("Background navigation couldn't be started")
+                        }
                         tab = 0
                     },
                     onStopNavigation = onStopNavigation,
@@ -3082,7 +3113,8 @@ private fun DashScreen(
                     ).forEach { (icon, label, code) ->
                         OutlinedButton(
                             onClick = { onPreviewButton(code) },
-                            enabled = dashEnabled && (dashConnected || previewProtocol.signedIn),
+                            enabled = dashEnabled &&
+                                (dashConnected || localSimulator.running || previewProtocol.signedIn),
                             modifier = Modifier.weight(1f).height(52.dp),
                         ) {
                             Icon(icon, contentDescription = label)
