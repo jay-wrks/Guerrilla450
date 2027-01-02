@@ -436,10 +436,6 @@ internal class OpenFreeMapDashRenderer(context: Context) {
     }
 
     private fun drawNavigationPosition(canvas: Canvas, x: Float, y: Float) {
-        fill.color = NAVIGATION_MARKER_SHADOW
-        canvas.drawCircle(x, y + 2f, 17f, fill)
-        fill.color = POSITION_HALO
-        canvas.drawCircle(x, y, 15f, fill)
         val arrow = Path().apply {
             moveTo(x, y - 19f)
             quadTo(x - 1f, y - 19f, x - 2f, y - 16f)
@@ -458,9 +454,6 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         stroke.color = Color.WHITE
         stroke.strokeWidth = 2.5f
         canvas.drawPath(arrow, stroke)
-        stroke.color = NAVIGATION_MARKER_HIGHLIGHT
-        stroke.strokeWidth = 1.5f
-        canvas.drawLine(x, y - 10f, x, y + 3f, stroke)
     }
 
     private fun drawUpcomingTurnRibbon(
