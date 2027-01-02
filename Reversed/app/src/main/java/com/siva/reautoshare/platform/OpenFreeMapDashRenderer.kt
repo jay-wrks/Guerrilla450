@@ -585,38 +585,40 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         val arrow = Path().apply {
             when {
                 "u-turn" in instruction || "u turn" in instruction -> {
-                    moveTo(x + 4f, y + 5f)
-                    lineTo(x + 4f, y - 3f)
-                    lineTo(x - 4f, y - 3f)
-                    lineTo(x - 4f, y + 4f)
-                    moveTo(x - 7f, y)
-                    lineTo(x - 4f, y + 4f)
-                    lineTo(x - 1f, y)
+                    moveTo(x + 4f, y + 6f)
+                    lineTo(x + 4f, y - 1f)
+                    quadTo(x + 4f, y - 5f, x, y - 5f)
+                    lineTo(x - 3f, y - 5f)
+                    moveTo(x - 6f, y - 2f)
+                    lineTo(x - 3f, y - 5f)
+                    lineTo(x, y - 2f)
                 }
                 "left" in instruction -> {
-                    moveTo(x + 5f, y + 5f)
-                    lineTo(x + 5f, y - 3f)
-                    lineTo(x - 4f, y - 3f)
-                    moveTo(x - 7f, y - 6f)
-                    lineTo(x - 4f, y - 3f)
-                    lineTo(x - 1f, y - 6f)
+                    moveTo(x + 4f, y + 6f)
+                    lineTo(x + 4f, y - 1f)
+                    quadTo(x + 4f, y - 3f, x + 2f, y - 3f)
+                    lineTo(x - 3f, y - 3f)
+                    moveTo(x - 6f, y - 6f)
+                    lineTo(x - 3f, y - 3f)
+                    lineTo(x, y - 6f)
                 }
                 "right" in instruction -> {
-                    moveTo(x - 5f, y + 5f)
-                    lineTo(x - 5f, y - 3f)
-                    lineTo(x + 4f, y - 3f)
-                    moveTo(x + 1f, y - 6f)
-                    lineTo(x + 4f, y - 3f)
-                    lineTo(x + 7f, y - 6f)
+                    moveTo(x - 4f, y + 6f)
+                    lineTo(x - 4f, y - 1f)
+                    quadTo(x - 4f, y - 3f, x - 2f, y - 3f)
+                    lineTo(x + 3f, y - 3f)
+                    moveTo(x, y - 6f)
+                    lineTo(x + 3f, y - 3f)
+                    lineTo(x, y)
                 }
                 else -> return
             }
         }
         stroke.color = Color.WHITE
         stroke.strokeWidth = 2f
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeJoin = Paint.Join.ROUND
         canvas.drawPath(arrow, stroke)
-        fill.color = Color.WHITE
-        canvas.drawCircle(x, y + 2f, 2f, fill)
     }
 
     private fun drawCaption(
