@@ -89,12 +89,34 @@ internal class OpenFreeMapDashRenderer(context: Context) {
 
         currentZoom = level
         canvas.drawColor(MAP_BACKGROUND)
+        val baseMatrix = Matrix()
+        canvas.getMatrix(baseMatrix)
+        val toBaseMatrix = Matrix()
+        baseMatrix.invert(toBaseMatrix)
+        val labels = mutableListOf<ScreenLabel>()
         canvas.save()
         canvas.clipRect(0f, 0f, viewportWidth, viewportHeight)
         perspective?.let(canvas::concat)
         canvas.rotate(-(bearing ?: 0f), viewportWidth / 2f, mapCenterY)
-        drawTiles(canvas, center.first, center.second, level, viewportWidth, viewportHeight, mapCenterY)
+        drawTiles(
+            canvas,
+            center.first,
+            center.second,
+            level,
+            viewportWidth,
+            viewportHeight,
+            mapCenterY,
+            toBaseMatrix,
+            labels,
+        )
+        canvas.restore()
+        drawLabels(canvas, labels, viewportWidth, viewportHeight)
+
         if (route != null) {
+            canvas.save()
+            canvas.clipRect(0f, 0f, viewportWidth, viewportHeight)
+            perspective?.let(canvas::concat)
+            canvas.rotate(-(bearing ?: 0f), viewportWidth / 2f, mapCenterY)
             drawRoute(
                 canvas,
                 route,
@@ -107,8 +129,8 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 viewportHeight,
                 mapCenterY,
             )
+            canvas.restore()
         }
-        canvas.restore()
 
         if (followingRoute) {
             val snappedPosition = progress
@@ -189,6 +211,8 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         viewportWidth: Float,
         viewportHeight: Float,
         mapCenterY: Float,
+        toBaseMatrix: Matrix,
+        labels: MutableList<ScreenLabel>,
     ) {
         val dataZoom = min(zoom, MAX_DATA_ZOOM)
         val displayFactor = 1 shl (zoom - dataZoom)
@@ -228,7 +252,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 )
                 canvas.translate(sourceLeft.toFloat(), sourceTop.toFloat())
                 canvas.scale(scale.toFloat(), scale.toFloat())
-                drawTileContent(canvas, source.tile, scale)
+                drawTileContent(canvas, source.tile, scale, toBaseMatrix, labels)
                 canvas.restore()
             }
         }
@@ -248,7 +272,13 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         return null
     }
 
-    private fun drawTileContent(canvas: Canvas, tile: OpenFreeMapTile, scale: Double) {
+    private fun drawTileContent(
+        canvas: Canvas,
+        tile: OpenFreeMapTile,
+        scale: Double,
+        toBaseMatrix: Matrix,
+        labels: MutableList<ScreenLabel>,
+    ) {
         fill.style = Paint.Style.FILL
         for ((area, path) in tile.areas) {
             if (area == VectorTileArea.BUILDING && currentZoom < 15) continue
@@ -268,7 +298,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         val roadLines = VectorTileLine.entries.dropWhile { it.ordinal < VectorTileLine.MINOR.ordinal }
         for (line in roadLines) drawMapLine(canvas, tile, line, widthScale, scale, true)
         for (line in roadLines) drawMapLine(canvas, tile, line, widthScale, scale, false)
-        drawLabels(canvas, tile, scale)
+        collectLabels(canvas, tile, scale, toBaseMatrix, labels)
     }
 
     private var currentZoom = 14
@@ -299,7 +329,15 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         canvas.drawPath(path, stroke)
     }
 
-    private fun drawLabels(canvas: Canvas, tile: OpenFreeMapTile, scale: Double) {
+    private fun collectLabels(
+        canvas: Canvas,
+        tile: OpenFreeMapTile,
+        scale: Double,
+        toBaseMatrix: Matrix,
+        labels: MutableList<ScreenLabel>,
+    ) {
+        val tileMatrix = Matrix()
+        canvas.getMatrix(tileMatrix)
         for (mark in tile.marks) {
             val visible = when (mark.className) {
                 "city", "town" -> true
@@ -314,15 +352,34 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 continue
             }
             val name = mark.name ?: continue
-            label.textSize = (11.0 / scale).toFloat()
-            label.style = Paint.Style.STROKE
-            label.strokeWidth = (2.2 / scale).toFloat()
-            label.color = MAP_BACKGROUND
-            canvas.drawText(name, mark.x, mark.y, label)
-            label.style = Paint.Style.FILL
-            label.color = LABEL_TEXT
-            canvas.drawText(name, mark.x, mark.y, label)
+            val point = floatArrayOf(mark.x, mark.y)
+            tileMatrix.mapPoints(point)
+            toBaseMatrix.mapPoints(point)
+            labels += ScreenLabel(name, point[0], point[1])
         }
+    }
+
+    private fun drawLabels(
+        canvas: Canvas,
+        labels: List<ScreenLabel>,
+        viewportWidth: Float,
+        viewportHeight: Float,
+    ) {
+        val saved = canvas.save()
+        canvas.clipRect(0f, 0f, viewportWidth, viewportHeight)
+        label.textSize = LABEL_TEXT_SIZE
+        label.style = Paint.Style.STROKE
+        label.strokeWidth = LABEL_STROKE_WIDTH
+        label.color = MAP_BACKGROUND
+        labels.forEach { mark ->
+            canvas.drawText(mark.name, mark.x, mark.y, label)
+        }
+        label.style = Paint.Style.FILL
+        label.color = LABEL_TEXT
+        labels.forEach { mark ->
+            canvas.drawText(mark.name, mark.x, mark.y, label)
+        }
+        canvas.restoreToCount(saved)
     }
 
     private fun drawRoute(
@@ -1062,6 +1119,12 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         val y: Int,
     )
 
+    private data class ScreenLabel(
+        val name: String,
+        val x: Float,
+        val y: Float,
+    )
+
     private companion object {
         const val WIDTH = 526f
         const val HEIGHT = 300f
@@ -1085,6 +1148,8 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         const val NAVIGATION_MARKER_HIGHLIGHT = 0xFFFFDADD.toInt()
         const val CAPTION_BACKGROUND = 0xEFFFFFFF.toInt()
         const val NAVIGATION_BANNER = 0xF7FFFFFF.toInt()
+        const val LABEL_TEXT_SIZE = 11f
+        const val LABEL_STROKE_WIDTH = 2.2f
         const val FOLLOW_POSITION_Y = 0.70f
         const val PERSPECTIVE_TOP_INSET = 0.28f
         const val MOVING_SPEED_METERS_PER_SECOND = 1.0f

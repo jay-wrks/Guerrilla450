@@ -65,9 +65,10 @@ Confirmed destinations are saved locally; use the history button beside search
 to select one again and recalculate its route.
 The active dash map follows the current position at close street-level zoom,
 uses a light, perspective-pitched road view with a direction arrow, keeps the
-position below center so the upcoming route stays visible, and highlights the
-next turn and remaining distance. Its top caption/turn-instruction widget is
-hidden so it does not cover the dash map; the phone Destination map is unchanged.
+position below center so the upcoming route stays visible, keeps location labels
+upright as the map rotates, and highlights the next turn and remaining distance.
+Its top caption/turn-instruction widget is hidden so it does not cover the dash
+map; the phone Destination map is unchanged.
 
 ## Background bike dash
 
