@@ -1556,7 +1556,7 @@ class LiveDashPictureSource(context: Context) {
             drawText(canvas, "Choose a video on your phone", 190f, 19f, -4932390)
             return
         }
-        val window = RectF(82f, 48f, 444f, 264f)
+        val window = RectF(82f, 77f, 444f, 293f)
         source.drawFrame(canvas, window, advance, transform)
         val border = paint().apply {
             color = Color.WHITE
