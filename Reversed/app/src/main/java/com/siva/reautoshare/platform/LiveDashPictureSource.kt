@@ -181,21 +181,21 @@ class LiveDashPictureSource(context: Context) {
         val accentStart = (accent and 0x00ffffff) or 0x40000000
         paint.shader = RadialGradient(
             263f,
-            263f,
-            208f,
+            300f,
+            300f,
             accentStart,
             accent,
             Shader.TileMode.CLAMP,
         )
         val backgroundSave = canvas.save()
         canvas.clipRect(0f, 0f, 526f, 300f)
-        canvas.drawCircle(263f, 263f, 208f, paint)
+        canvas.drawCircle(263f, 300f, 300f, paint)
         canvas.restoreToCount(backgroundSave)
         paint.shader = null
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f
         paint.color = -14275507
-        canvas.drawArc(RectF(55f, 55f, 471f, 471f), 185f, 170f, false, paint)
+        canvas.drawArc(RectF(-37f, 0f, 563f, 600f), 185f, 170f, false, paint)
 
         val size = menuRing.size
         val targetFocus = focus.toFloat()
