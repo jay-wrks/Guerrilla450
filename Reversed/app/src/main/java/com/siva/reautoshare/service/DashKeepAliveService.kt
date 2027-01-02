@@ -53,6 +53,7 @@ class DashKeepAliveService : Service() {
     private var videoSlowSince = 0L
     private var videoLockedBySpeed = false
     private var videoPauseSent = false
+    private var mediaPlaybackForeground = false
 
     override fun onCreate() {
         super.onCreate()
@@ -93,6 +94,7 @@ class DashKeepAliveService : Service() {
                 val input = session.dashInputController.snapshot()
                 Log.i(TAG, "Joystick code=$code view=${input.view} focus=${input.focus}")
                 session.dashPictureSource.updateDisplay(input)
+                updateForegroundMediaType()
             }
             acquireWakeLock()
             serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -275,6 +277,7 @@ class DashKeepAliveService : Service() {
                 }
                 encoder?.draw()
                 protocol.markPictureDrawn(now, sessionId)
+                updateForegroundMediaType()
             } catch (exception: IllegalStateException) {
                 protocol.pictureFailed("The dash picture encoder stopped", sessionId)
                 Log.e(TAG, "Dash picture encoder stopped", exception)
@@ -349,9 +352,14 @@ class DashKeepAliveService : Service() {
 
     private fun startForegroundCompat() {
         val notification = notification()
+        val mediaPlaybackActive = runtime?.localVideoSource?.isAudioPlaying() == true
+        mediaPlaybackForeground = mediaPlaybackActive
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+            var foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            if (mediaPlaybackActive) {
+                foregroundTypes = foregroundTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            }
             startForeground(
                 NOTIFICATION_ID,
                 notification,
@@ -361,6 +369,11 @@ class DashKeepAliveService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         isRunning = true
+    }
+
+    private fun updateForegroundMediaType() {
+        val mediaPlaybackActive = runtime?.localVideoSource?.isAudioPlaying() == true
+        if (mediaPlaybackActive != mediaPlaybackForeground) startForegroundCompat()
     }
 
     private fun notification(): Notification {
@@ -403,6 +416,7 @@ class DashKeepAliveService : Service() {
         ).build()
 
     private fun refreshNotification() {
+        updateForegroundMediaType()
         val text = runtime?.dashInputController?.snapshot()?.view?.let(::viewLabel) ?: "Connecting"
         if (text == lastNotificationText) return
         lastNotificationText = text
@@ -424,6 +438,7 @@ class DashKeepAliveService : Service() {
         pictureJob = null
         closeEncoder()
         runtime?.let { session ->
+            session.localVideoSource.stopDashPlayback()
             session.dashProtocol.onDashButton = null
             session.dashProtocol.stop()
             session.bikeConnectionController.disconnect()

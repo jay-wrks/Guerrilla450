@@ -94,15 +94,21 @@ and Wi-Fi use battery.
 
 Open **Video** and choose a local file. The tab previews it inside the same dash
 artwork and frame aperture used for the outgoing dash view. Drag to reposition
-and pinch to zoom; **Reset fit** restores the original fit. The selected URI and
-fit adjustments are saved locally. When **Video** is selected on the dash, the
-app decodes and scales video frames to the dash canvas and sends them through
-the existing dash picture encoder, capped at four source frames per second.
+and pinch to zoom. **Video size** switches among the current rounded inset,
+halfway expansion, and full dash screen; **Reset fit** restores the rounded
+inset and centered scale. The selected URI and fit adjustments are saved
+locally. When **Video** is selected on the dash, the
+app sequentially decodes and scales video frames to the dash canvas and sends
+them through the existing dash picture encoder, sampling at up to four source
+frames per second. Actual frame rate depends on the device decoder and video
+format; the four-frame rate is a cap, not a guarantee.
 Video frames are not advanced or sent while another dash view is selected.
 This path does not use screen sharing or MediaProjection. It sends picture
-frames only, not the video's audio. Supported formats depend on Android's
-media decoder. Testing confirmed the Video tab and document picker on a phone;
-video decoding and delivery to a physical motorcycle dash remain unverified.
+frames only; audio is played locally on the phone when the dash's Video view is
+active, and is not transmitted to the dash. Supported formats depend on
+Android's media decoder. Use **Play preview on phone** to play video and audio in the
+phone preview. Local video/audio playback and delivery to a physical
+motorcycle dash remain unverified.
 
 ## Evidence and scope
 

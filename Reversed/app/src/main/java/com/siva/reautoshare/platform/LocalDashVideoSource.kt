@@ -1,35 +1,57 @@
 package com.siva.reautoshare.platform
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import java.io.IOException
+import java.util.concurrent.Executors
 
 data class DashVideoTransform(
     val scale: Float = 1f,
     val panX: Float = 0f,
     val panY: Float = 0f,
+    val fitMode: DashVideoFitMode = DashVideoFitMode.ROUND,
 )
+
+enum class DashVideoFitMode {
+    ROUND,
+    HALF,
+    FULL,
+}
 
 class LocalDashVideoSource(context: Context) {
     private val appContext = context.applicationContext
     private val lock = Any()
+    private val decodeLock = Any()
+    private val frameDecoder = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "LocalDashVideoDecoder").apply { isDaemon = true }
+    }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     private var retriever: MediaMetadataRetriever? = null
+    private var sequentialDecoder: SequentialVideoFrameDecoder? = null
+    private var sequentialDecoderUri: Uri? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var audioPrepared = false
+    private var audioErrorMessage: String? = null
+    private var frameDecodeErrorMessage: String? = null
     private var previewFrame: Bitmap? = null
     private var currentFrame: Bitmap? = null
     private var durationMillis = 0L
     private var playbackPositionMillis = 0L
     private var playbackStartedAtMillis = 0L
     private var lastDecodedAtMillis = 0L
+    private var frameDecodePending = false
+    private var frameDecodeToken = 0L
     private var dashPlaybackActive = false
     private var paused = false
     private var videoUri: Uri? = null
@@ -49,10 +71,18 @@ class LocalDashVideoSource(context: Context) {
                 FRAME_WIDTH,
                 FRAME_HEIGHT,
             ) ?: return@synchronized "This video has no frame Android can decode"
+            audioErrorMessage = null
+            frameDecodeErrorMessage = null
+            val candidatePlayer = createAudioPlayer(uri)
 
+            frameDecodeToken++
+            frameDecodePending = false
             clearFrames()
-            retriever?.release()
+            synchronized(decodeLock) { retriever?.release() }
+            resetSequentialDecoder()
+            releaseAudioPlayer()
             retriever = candidate
+            mediaPlayer = candidatePlayer
             previewFrame = firstFrame
             currentFrame = firstFrame
             durationMillis = duration
@@ -82,8 +112,12 @@ class LocalDashVideoSource(context: Context) {
     }
 
     fun clear() = synchronized(lock) {
+        frameDecodeToken++
+        frameDecodePending = false
         clearFrames()
-        retriever?.release()
+        synchronized(decodeLock) { retriever?.release() }
+        resetSequentialDecoder()
+        releaseAudioPlayer()
         retriever = null
         durationMillis = 0L
         playbackPositionMillis = 0L
@@ -96,11 +130,28 @@ class LocalDashVideoSource(context: Context) {
 
     fun selectedUri(): Uri? = synchronized(lock) { videoUri }
 
+    fun audioError(): String? = synchronized(lock) { audioErrorMessage }
+
+    fun frameDecodeError(): String? = synchronized(lock) { frameDecodeErrorMessage }
+
+    fun isFrameDecoding(): Boolean = synchronized(lock) { frameDecodePending }
+
+    fun isAudioPlaying(): Boolean = synchronized(lock) {
+        val player = mediaPlayer ?: return@synchronized false
+        if (!audioPrepared) return@synchronized false
+        try {
+            player.isPlaying
+        } catch (exception: IllegalStateException) {
+            false
+        }
+    }
+
     fun updateTransform(next: DashVideoTransform) = synchronized(lock) {
         transform = DashVideoTransform(
             scale = next.scale.coerceIn(MIN_SCALE, MAX_SCALE),
             panX = next.panX.coerceIn(-MAX_PAN, MAX_PAN),
             panY = next.panY.coerceIn(-MAX_PAN, MAX_PAN),
+            fitMode = next.fitMode,
         )
     }
 
@@ -116,12 +167,23 @@ class LocalDashVideoSource(context: Context) {
 
     fun resumePlayback() = synchronized(lock) { setPaused(false) }
 
-    fun stopDashPlayback() = synchronized(lock) {
-        if (dashPlaybackActive && !paused && durationMillis > 0L) {
-            playbackPositionMillis =
-                (playbackPositionMillis + (SystemClock.elapsedRealtime() -
-                    playbackStartedAtMillis).coerceAtLeast(0L)) % durationMillis
+    fun startPreviewPlayback() = synchronized(lock) {
+        if (retriever == null) {
+            audioErrorMessage = "Choose a video before starting preview playback"
+            return@synchronized
         }
+        paused = false
+        if (!dashPlaybackActive) {
+            dashPlaybackActive = true
+            playbackStartedAtMillis = SystemClock.elapsedRealtime()
+            lastDecodedAtMillis = 0L
+            currentFrame = previewFrame
+        }
+        mediaPlayer?.let(::startAudioLocked)
+    }
+
+    fun stopDashPlayback() = synchronized(lock) {
+        pauseAudioLocked()
         dashPlaybackActive = false
     }
 
@@ -169,47 +231,185 @@ class LocalDashVideoSource(context: Context) {
             playbackStartedAtMillis = now
             lastDecodedAtMillis = now
             currentFrame = previewFrame
+            if (!paused) mediaPlayer?.let(::startAudioLocked)
         }
         if (paused || durationMillis <= 0L || now - lastDecodedAtMillis < FRAME_INTERVAL_MILLIS) {
             return currentFrame ?: previewFrame
         }
-        val elapsed = (now - playbackStartedAtMillis).coerceAtLeast(0L)
-        val position = (playbackPositionMillis + elapsed) % durationMillis
-        return try {
-            val nextFrame = source.getScaledFrameAtTime(
-                position * 1_000L,
-                MediaMetadataRetriever.OPTION_CLOSEST,
-                FRAME_WIDTH,
-                FRAME_HEIGHT,
-            )
-            if (nextFrame == null) {
-                Log.w(TAG, "No video frame decoded at ${position}ms")
-                currentFrame
-            } else {
-                currentFrame?.takeIf { it !== previewFrame }
-                    ?.takeUnless { it.isRecycled }
-                    ?.recycle()
-                currentFrame = nextFrame
-                lastDecodedAtMillis = now
-                nextFrame
+        val position = currentPlaybackPositionLocked() % durationMillis
+        if (!frameDecodePending) {
+            frameDecodePending = true
+            lastDecodedAtMillis = now
+            val requestToken = ++frameDecodeToken
+            frameDecoder.execute {
+                var decodeFailure: String? = null
+                val nextFrame = try {
+                    val uri = videoUri ?: throw IOException("The selected video was cleared")
+                    if (sequentialDecoderUri != uri) {
+                        sequentialDecoder?.close()
+                        sequentialDecoder = SequentialVideoFrameDecoder(appContext, uri)
+                        sequentialDecoderUri = uri
+                    }
+                    checkNotNull(sequentialDecoder)
+                        .decodeAtOrAfter(position * 1_000L)
+                } catch (exception: IOException) {
+                    decodeFailure = exception.localizedMessage
+                    Log.e(TAG, "Could not decode the next video frame", exception)
+                    null
+                } catch (exception: RuntimeException) {
+                    decodeFailure = exception.localizedMessage
+                    Log.e(TAG, "Could not decode a dash video frame", exception)
+                    null
+                }
+                synchronized(lock) {
+                    if (frameDecodeToken == requestToken) {
+                        frameDecodePending = false
+                        if (retriever === source) {
+                            if (nextFrame == null) {
+                                frameDecodeErrorMessage = decodeFailure
+                                    ?: "Android could not decode a frame at ${position}ms"
+                            } else {
+                                currentFrame?.takeIf { it !== previewFrame }
+                                    ?.takeUnless { it.isRecycled }
+                                    ?.recycle()
+                                currentFrame = nextFrame
+                                frameDecodeErrorMessage = null
+                                lastDecodedAtMillis = SystemClock.elapsedRealtime()
+                            }
+                        } else {
+                            nextFrame?.recycle()
+                        }
+                    } else {
+                        nextFrame?.recycle()
+                    }
+                }
             }
-        } catch (exception: RuntimeException) {
-            Log.e(TAG, "Could not decode a dash video frame", exception)
-            null
         }
+        return currentFrame ?: previewFrame
     }
 
     private fun setPaused(next: Boolean) {
         if (paused == next) return
-        val now = SystemClock.elapsedRealtime()
-        if (next && dashPlaybackActive && durationMillis > 0L) {
-            playbackPositionMillis =
-                (playbackPositionMillis + (now - playbackStartedAtMillis).coerceAtLeast(0L)) %
-                durationMillis
-        } else if (!next && dashPlaybackActive) {
-            playbackStartedAtMillis = now
+        if (next) {
+            pauseAudioLocked()
+            paused = true
+        } else {
+            paused = false
+            if (dashPlaybackActive) {
+                playbackStartedAtMillis = SystemClock.elapsedRealtime()
+                mediaPlayer?.let(::startAudioLocked)
+            }
         }
-        paused = next
+    }
+
+    private fun createAudioPlayer(uri: Uri): MediaPlayer? {
+        val player = MediaPlayer()
+        return try {
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build(),
+            )
+            player.setDataSource(appContext, uri)
+            player.isLooping = true
+            player.setOnPreparedListener { prepared ->
+                synchronized(lock) {
+                    if (mediaPlayer !== prepared) return@synchronized
+                    audioPrepared = true
+                    audioErrorMessage = null
+                    if (dashPlaybackActive && !paused) startAudioLocked(prepared)
+                }
+            }
+            player.setOnErrorListener { failed, what, extra ->
+                val message = "Phone audio playback failed ($what/$extra)"
+                synchronized(lock) {
+                    if (mediaPlayer === failed) {
+                        audioPrepared = false
+                        audioErrorMessage = message
+                    }
+                }
+                Log.e(TAG, message)
+                true
+            }
+            player.prepareAsync()
+            player
+        } catch (exception: SecurityException) {
+            player.release()
+            setAudioSetupError(exception)
+            null
+        } catch (exception: IllegalArgumentException) {
+            player.release()
+            setAudioSetupError(exception)
+            null
+        } catch (exception: IOException) {
+            player.release()
+            setAudioSetupError(exception)
+            null
+        } catch (exception: IllegalStateException) {
+            player.release()
+            setAudioSetupError(exception)
+            null
+        }
+    }
+
+    private fun setAudioSetupError(exception: Exception) {
+        audioErrorMessage = exception.localizedMessage
+            ?: "Phone audio could not be prepared for this video"
+        Log.e(TAG, audioErrorMessage, exception)
+    }
+
+    private fun startAudioLocked(player: MediaPlayer) {
+        if (!audioPrepared) return
+        try {
+            if (!player.isPlaying) {
+                val position = currentPlaybackPositionLocked()
+                val seekPosition = if (durationMillis > 0L) position % durationMillis else position
+                player.seekTo(seekPosition.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+                player.start()
+                playbackStartedAtMillis = SystemClock.elapsedRealtime()
+            }
+        } catch (exception: IllegalStateException) {
+            audioErrorMessage = "Phone audio could not start"
+            Log.e(TAG, "Phone audio could not start", exception)
+        }
+    }
+
+    private fun pauseAudioLocked() {
+        if (dashPlaybackActive && !paused && durationMillis > 0L) {
+            playbackPositionMillis = currentPlaybackPositionLocked() % durationMillis
+        }
+        val player = mediaPlayer ?: return
+        if (!audioPrepared) return
+        try {
+            if (player.isPlaying) player.pause()
+        } catch (exception: IllegalStateException) {
+            audioErrorMessage = "Phone audio could not pause"
+            Log.e(TAG, "Phone audio could not pause", exception)
+        }
+    }
+
+    private fun currentPlaybackPositionLocked(): Long {
+        return if (dashPlaybackActive && !paused) {
+            playbackPositionMillis +
+                (SystemClock.elapsedRealtime() - playbackStartedAtMillis).coerceAtLeast(0L)
+        } else {
+            playbackPositionMillis
+        }
+    }
+
+    private fun releaseAudioPlayer() {
+        mediaPlayer?.release()
+        mediaPlayer = null
+        audioPrepared = false
+    }
+
+    private fun resetSequentialDecoder() {
+        frameDecoder.execute {
+            sequentialDecoder?.close()
+            sequentialDecoder = null
+            sequentialDecoderUri = null
+        }
     }
 
     private fun clearFrames() {

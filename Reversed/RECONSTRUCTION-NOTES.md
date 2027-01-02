@@ -23,10 +23,14 @@
   artwork, so the preview shows the same fit as the outgoing picture.
 - Drag and pinch gestures persist scale and position. Reset fit restores the
   initial centered fit.
-- `LocalDashVideoSource` decodes scaled frames with `MediaMetadataRetriever`.
-  Dash playback advances at up to four frames per second and only advances
-  while the dash's Video view is active; the existing H.264 picture encoder
-  carries the composed frames. This does not transmit audio.
+- `LocalDashVideoSource` uses `MediaMetadataRetriever` for the initial poster
+  and `MediaExtractor`/`MediaCodec` for sequential playback-frame decoding.
+  Dash frames are sampled at a maximum of four per second and only advance
+  while the dash's Video view is active; actual rate depends on decoder
+  throughput. The Video tab has a phone-preview Play/Pause control; audio is
+  played locally and is not transmitted to the dash. Sequential decoding was
+  exercised with the selected large video on a connected phone; physical dash
+  delivery remains unverified.
 - MediaProjection, screen-capture consent, and Usage Access are not used by
   this video flow. On-device testing confirmed the Video tab and document
   picker, but video decoding and delivery to a physical motorcycle dash remain

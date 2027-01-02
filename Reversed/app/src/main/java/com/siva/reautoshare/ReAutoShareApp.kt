@@ -121,6 +121,7 @@ import com.siva.reautoshare.platform.BikeConnectionController
 import com.siva.reautoshare.platform.BikeConnectionSnapshot
 import com.siva.reautoshare.platform.shouldReconnectSavedBike
 import com.siva.reautoshare.platform.DashInputController
+import com.siva.reautoshare.platform.DashVideoFitMode
 import com.siva.reautoshare.platform.DashVideoTransform
 import com.siva.reautoshare.platform.DashDisplayView
 import com.siva.reautoshare.platform.DashSessionRuntimeHolder
@@ -632,8 +633,25 @@ private fun MainNavigation(
     var videoPanY by rememberSaveable {
         mutableFloatStateOf(videoPreferences.getFloat("video_pan_y", 0f))
     }
+    var videoFitModeIndex by rememberSaveable {
+        mutableIntStateOf(
+            videoPreferences.getInt("video_fit_mode", 0)
+                .coerceIn(DashVideoFitMode.entries.indices),
+        )
+    }
     var videoRevision by remember { mutableIntStateOf(0) }
     var videoLoadError by rememberSaveable { mutableStateOf<String?>(null) }
+    var videoAudioError by remember { mutableStateOf<String?>(null) }
+    var videoFrameError by remember { mutableStateOf<String?>(null) }
+    var videoFrameDecoding by remember { mutableStateOf(false) }
+    LaunchedEffect(sessionRuntime.localVideoSource) {
+        while (isActive) {
+            videoAudioError = sessionRuntime.localVideoSource.audioError()
+            videoFrameError = sessionRuntime.localVideoSource.frameDecodeError()
+            videoFrameDecoding = sessionRuntime.localVideoSource.isFrameDecoding()
+            delay(500L)
+        }
+    }
     LaunchedEffect(selectedVideo) {
         val uri = selectedVideo?.let(Uri::parse)
         if (uri == null) {
@@ -653,17 +671,19 @@ private fun MainNavigation(
         }
         videoRevision++
     }
-    LaunchedEffect(videoZoom, videoPanX, videoPanY) {
+    LaunchedEffect(videoZoom, videoPanX, videoPanY, videoFitModeIndex) {
         val transform = DashVideoTransform(
             scale = videoZoom,
             panX = videoPanX,
             panY = videoPanY,
+            fitMode = DashVideoFitMode.entries[videoFitModeIndex],
         )
         sessionRuntime.localVideoSource.updateTransform(transform)
         videoPreferences.edit()
             .putFloat("video_zoom", videoZoom)
             .putFloat("video_pan_x", videoPanX)
             .putFloat("video_pan_y", videoPanY)
+            .putInt("video_fit_mode", videoFitModeIndex)
             .apply()
     }
     dashProtocol.onDashButton = { code ->
@@ -1398,22 +1418,51 @@ private fun MainNavigation(
                     onRequestLocation = onRequestLocation,
                 )
                 7 -> VideoScreen(
-                    hasVideo = selectedVideo != null && videoLoadError == null,
+                    hasVideo = selectedVideo != null &&
+                        videoLoadError == null &&
+                        sessionRuntime.localVideoSource.selectedUri()?.toString() == selectedVideo,
                     loadError = videoLoadError,
+                    audioError = videoAudioError,
+                    frameError = videoFrameError,
+                    frameDecoding = videoFrameDecoding,
                     previewSource = dashPictureSource,
                     videoRevision = videoRevision,
                     zoom = videoZoom,
                     panX = videoPanX,
                     panY = videoPanY,
+                    fitMode = DashVideoFitMode.entries[videoFitModeIndex],
                     onTransformChange = { zoom, panX, panY ->
                         videoZoom = zoom
                         videoPanX = panX
                         videoPanY = panY
                         sessionRuntime.localVideoSource.updateTransform(
-                            DashVideoTransform(zoom, panX, panY),
+                            DashVideoTransform(
+                                zoom,
+                                panX,
+                                panY,
+                                DashVideoFitMode.entries[videoFitModeIndex],
+                            ),
+                        )
+                    },
+                    onFitModeChange = { mode ->
+                        videoFitModeIndex = mode.ordinal
+                        sessionRuntime.localVideoSource.updateTransform(
+                            DashVideoTransform(
+                                videoZoom,
+                                videoPanX,
+                                videoPanY,
+                                mode,
+                            ),
                         )
                     },
                     onChooseVideo = { pickVideo.launch(arrayOf("video/*")) },
+                    onPreviewPlaybackChange = { playing ->
+                        if (playing) {
+                            sessionRuntime.localVideoSource.startPreviewPlayback()
+                        } else {
+                            sessionRuntime.localVideoSource.pausePlayback()
+                        }
+                    },
                 )
                 else -> when {
                     profileOpen -> RiderProfileScreen(
@@ -1859,14 +1908,37 @@ private fun greeting(): String {
 private fun VideoScreen(
     hasVideo: Boolean,
     loadError: String?,
+    audioError: String?,
+    frameError: String?,
+    frameDecoding: Boolean,
     previewSource: LiveDashPictureSource,
     videoRevision: Int,
     zoom: Float,
     panX: Float,
     panY: Float,
+    fitMode: DashVideoFitMode,
     onTransformChange: (Float, Float, Float) -> Unit,
+    onFitModeChange: (DashVideoFitMode) -> Unit,
     onChooseVideo: () -> Unit,
+    onPreviewPlaybackChange: (Boolean) -> Unit,
 ) {
+    var previewPlaying by rememberSaveable(videoRevision) { mutableStateOf(false) }
+    var previewFrameTick by remember(videoRevision) { mutableIntStateOf(0) }
+    LaunchedEffect(hasVideo, previewPlaying) {
+        if (hasVideo && previewPlaying) {
+            while (isActive) {
+                delay(250L)
+                previewFrameTick++
+            }
+        }
+    }
+    val latestPreviewPlaying by rememberUpdatedState(previewPlaying)
+    val latestPlaybackChange by rememberUpdatedState(onPreviewPlaybackChange)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestPreviewPlaying) latestPlaybackChange(false)
+        }
+    }
     val latestZoom by rememberUpdatedState(zoom)
     val latestPanX by rememberUpdatedState(panX)
     val latestPanY by rememberUpdatedState(panY)
@@ -1881,7 +1953,7 @@ private fun VideoScreen(
             Modifier.fillMaxWidth()
                 .aspectRatio(526f / 300f)
                 .clip(RoundedCornerShape(18.dp))
-                .pointerInput(videoRevision) {
+                .pointerInput(videoRevision, previewFrameTick) {
                     detectTransformGestures { _, pan, zoomChange, _ ->
                         val nextZoom = (latestZoom * zoomChange).coerceIn(1f, 4f)
                         val maxPan = (nextZoom - 1f) / 2f
@@ -1893,34 +1965,90 @@ private fun VideoScreen(
                     }
                 },
         ) {
-            previewSource.drawVideoPreview(
-                drawContext.canvas.nativeCanvas,
-                DashVideoTransform(zoom, panX, panY),
-            )
+            if (previewFrameTick >= 0) {
+                previewSource.drawVideoPreview(
+                    drawContext.canvas.nativeCanvas,
+                    DashVideoTransform(zoom, panX, panY, fitMode),
+                    advance = previewPlaying,
+                )
+            }
+        }
+        Text("Video size", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DashVideoFitMode.entries.forEach { mode ->
+                val label = when (mode) {
+                    DashVideoFitMode.ROUND -> "Inside"
+                    DashVideoFitMode.HALF -> "Half"
+                    DashVideoFitMode.FULL -> "Full"
+                }
+                if (fitMode == mode) {
+                    Button(
+                        onClick = { onFitModeChange(mode) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(label)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { onFitModeChange(mode) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(label)
+                    }
+                }
+            }
         }
         Text(
             when {
                 loadError != null -> loadError
-                hasVideo -> "Drag to move · Pinch to zoom. This preview matches the dash layout."
+                audioError != null -> "Phone audio: $audioError"
+                frameError != null -> "Video preview: $frameError"
+                frameDecoding -> "Decoding the next preview frame… Large videos can take longer between frames."
+                hasVideo -> when (fitMode) {
+                    DashVideoFitMode.ROUND ->
+                        "Inside keeps video within the current rounded boundary."
+                    DashVideoFitMode.HALF ->
+                        "Half expands the video area halfway toward the dash edges."
+                    DashVideoFitMode.FULL -> "Full uses the entire dash display area."
+                } + " Drag to move · Pinch to zoom."
                 else -> "Choose a video to preview it inside the dash frame."
             },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = {
+                    val nextPlaying = !previewPlaying
+                    previewPlaying = nextPlaying
+                    onPreviewPlaybackChange(nextPlaying)
+                },
+                enabled = hasVideo && loadError == null,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (previewPlaying) "Pause preview" else "Play preview on phone")
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = onChooseVideo, modifier = Modifier.weight(1f)) {
                 Text(if (hasVideo) "Choose another" else "Choose video")
             }
             OutlinedButton(
-                onClick = { onTransformChange(1f, 0f, 0f) },
-                enabled = hasVideo && (zoom != 1f || panX != 0f || panY != 0f),
+                onClick = {
+                    onTransformChange(1f, 0f, 0f)
+                    onFitModeChange(DashVideoFitMode.ROUND)
+                },
+                enabled = hasVideo && (
+                    zoom != 1f || panX != 0f || panY != 0f ||
+                        fitMode != DashVideoFitMode.ROUND
+                    ),
                 modifier = Modifier.weight(1f),
             ) {
                 Text("Reset fit")
             }
         }
         Text(
-            "The dash sends up to 4 video frames per second only while its Video view is open.",
+            "Play preview on phone for video and audio here. The dash receives up to 4 video frames per second only while its Video view is open.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
