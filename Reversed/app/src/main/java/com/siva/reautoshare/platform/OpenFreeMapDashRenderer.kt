@@ -583,64 +583,86 @@ internal class OpenFreeMapDashRenderer(context: Context) {
 
     private fun drawRibbonTurnArrow(canvas: Canvas, instruction: String, x: Float, y: Float) {
         val isUturn = "u-turn" in instruction || "u turn" in instruction
+        val isRoundabout = "roundabout" in instruction
         val isLeft = "left" in instruction
-        if (!isUturn && !isLeft && "right" !in instruction) return
+        val isRight = "right" in instruction
+        if (!isUturn && !isRoundabout && !isLeft && !isRight) {
+            if ("straight" !in instruction && "merge" !in instruction) return
+        }
         val modifier = when {
-            "keep" in instruction -> "keep"
-            "slight" in instruction -> "slight"
+            "keep" in instruction || "exit" in instruction || "ramp" in instruction -> "branch"
+            "slight" in instruction || "bear" in instruction -> "slight"
             "sharp" in instruction -> "sharp"
             else -> "normal"
         }
         val arrow = Path().apply {
-            if (isUturn) {
-                moveTo(x + 4f, y + 6f)
-                lineTo(x + 4f, y - 1f)
-                quadTo(x + 4f, y - 5f, x, y - 5f)
-                lineTo(x - 3f, y - 5f)
-                moveTo(x - 6f, y - 2f)
-                lineTo(x - 3f, y - 5f)
-                lineTo(x, y - 2f)
-            } else {
+            when {
+                isUturn -> {
+                    moveTo(x + 4f, y + 7f)
+                    lineTo(x + 4f, y - 1f)
+                    quadTo(x + 4f, y - 5f, x, y - 5f)
+                    lineTo(x - 4f, y - 5f)
+                    lineTo(x - 4f, y + 2f)
+                    moveTo(x - 7f, y - 1f)
+                    lineTo(x - 4f, y + 2f)
+                    lineTo(x - 1f, y - 1f)
+                }
+                isRoundabout -> {
+                    addCircle(x, y - 1f, 3.5f, Path.Direction.CW)
+                    moveTo(x + 3f, y - 1f)
+                    lineTo(x + 7f, y - 1f)
+                    moveTo(x + 4f, y - 4f)
+                    lineTo(x + 7f, y - 1f)
+                    lineTo(x + 4f, y + 2f)
+                }
+                "straight" in instruction || "merge" in instruction -> {
+                    moveTo(x, y + 7f)
+                    lineTo(x, y - 4f)
+                    moveTo(x - 3f, y - 1f)
+                    lineTo(x, y - 4f)
+                    lineTo(x + 3f, y - 1f)
+                }
+                else -> {
+                val mirror = if (isLeft) -1f else 1f
+                fun point(dx: Float, dy: Float) {
+                    lineTo(x + mirror * dx, y + dy)
+                }
+                fun arrowHead(dx: Float, dy: Float, wingDx: Float, wingDy: Float) {
+                    moveTo(x + mirror * wingDx, y + dy + wingDy)
+                    lineTo(x + mirror * dx, y + dy)
+                    lineTo(x + mirror * wingDx, y + dy - wingDy)
+                }
                 when (modifier) {
-                    "keep" -> {
-                        moveTo(x, y + 6f)
-                        lineTo(x, y - 6f)
-                        moveTo(x, y - 1f)
-                        lineTo(x + 3f, y - 4f)
-                        lineTo(x + 5f, y - 4f)
-                        moveTo(x + 2f, y - 7f)
-                        lineTo(x + 5f, y - 4f)
-                        lineTo(x + 2f, y - 1f)
+                    "branch" -> {
+                        moveTo(x, y + 7f)
+                        point(0f, -6f)
+                        moveTo(x, y)
+                        point(3f, -3f)
+                        point(5f, -3f)
+                        arrowHead(8f, -3f, 5f, 3f)
                     }
                     "slight" -> {
-                        moveTo(x, y + 6f)
-                        lineTo(x, y + 1f)
-                        quadTo(x, y - 1f, x + 2f, y - 2f)
-                        lineTo(x + 4f, y - 4f)
-                        moveTo(x + 2f, y - 7f)
-                        lineTo(x + 5f, y - 5f)
-                        lineTo(x + 5f, y - 2f)
+                        moveTo(x, y + 7f)
+                        point(0f, 1f)
+                        point(3f, -2f)
+                        arrowHead(7f, -5f, 3f, 3f)
                     }
                     "sharp" -> {
-                        moveTo(x, y + 6f)
-                        lineTo(x, y - 1f)
-                        lineTo(x + 3f, y - 1f)
-                        lineTo(x + 3f, y + 1f)
-                        lineTo(x + 5f, y + 1f)
-                        moveTo(x + 2f, y - 2f)
-                        lineTo(x + 5f, y + 1f)
-                        lineTo(x + 2f, y + 4f)
+                        moveTo(x, y + 7f)
+                        point(0f, -1f)
+                        point(2f, 1f)
+                        point(5f, 1f)
+                        arrowHead(8f, 1f, 5f, 3f)
                     }
                     else -> {
-                        moveTo(x, y + 6f)
-                        lineTo(x, y - 1f)
-                        quadTo(x, y - 3f, x + 2f, y - 3f)
-                        lineTo(x + 4f, y - 3f)
-                        moveTo(x + 1f, y - 6f)
-                        lineTo(x + 4f, y - 3f)
-                        lineTo(x + 1f, y)
+                        moveTo(x, y + 7f)
+                        point(0f, -1f)
+                        quadTo(x, y - 4f, x + mirror * 3f, y - 4f)
+                        lineTo(x + mirror * 5f, y - 4f)
+                        arrowHead(8f, -4f, 5f, 3f)
                     }
                 }
+            }
             }
         }
         stroke.color = Color.WHITE
@@ -648,7 +670,6 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         stroke.strokeCap = Paint.Cap.ROUND
         stroke.strokeJoin = Paint.Join.ROUND
         val saveCount = canvas.save()
-        if (!isUturn && isLeft) canvas.scale(-1f, 1f, x, y)
         canvas.drawPath(arrow, stroke)
         canvas.restoreToCount(saveCount)
     }
