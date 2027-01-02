@@ -16,10 +16,13 @@ import java.nio.ByteBuffer
 internal fun isFullDashPicture(codecFlags: Int): Boolean =
     codecFlags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
 
-internal fun dashPictureBitRate(picturesPerSecond: Int, frameSizeBytes: Int): Int {
+internal fun dashPictureBitRate(picturesPerSecond: Int): Int {
     require(picturesPerSecond in 1..DASH_MAX_FRAME_RATE)
-    require(frameSizeBytes > 0)
-    return picturesPerSecond * frameSizeBytes * 8
+    return when {
+        picturesPerSecond <= 4 -> 205_000
+        picturesPerSecond <= 8 -> 350_000
+        else -> 450_000
+    }
 }
 
 /**
@@ -28,15 +31,12 @@ internal fun dashPictureBitRate(picturesPerSecond: Int, frameSizeBytes: Int): In
  */
 class DashPictureEncoder(
     picturesPerSecond: Int,
-    frameSizeBytes: Int,
     private val source: (Canvas) -> Unit,
     private val onEncoded: (EncodedFrame) -> Unit,
     private val onBitRateAccepted: (Int?) -> Unit = {},
 ) : AutoCloseable {
     @Volatile
     private var picturesPerSecond = picturesPerSecond
-    @Volatile
-    private var frameSizeBytes = frameSizeBytes
     private val worker = HandlerThread("dash-encoder").also { it.start() }
     private val drawn = ArrayDeque<Drawn>()
     private val lock = Any()
@@ -86,13 +86,9 @@ class DashPictureEncoder(
         }
     }
 
-    fun updateTarget(picturesPerSecond: Int, frameSizeBytes: Int) {
-        val bitRate = dashPictureBitRate(picturesPerSecond, frameSizeBytes)
-        if (this.picturesPerSecond == picturesPerSecond &&
-            this.frameSizeBytes == frameSizeBytes
-        ) {
-            return
-        }
+    fun updateTarget(picturesPerSecond: Int) {
+        val bitRate = dashPictureBitRate(picturesPerSecond)
+        if (this.picturesPerSecond == picturesPerSecond) return
         try {
             codec.setParameters(
                 Bundle().apply {
@@ -103,7 +99,6 @@ class DashPictureEncoder(
             throw IllegalStateException("The encoder rejected the new dash bitrate", failure)
         }
         this.picturesPerSecond = picturesPerSecond
-        this.frameSizeBytes = frameSizeBytes
         onBitRateAccepted(bitRate)
     }
 
@@ -183,7 +178,7 @@ class DashPictureEncoder(
                     surface = input!!
                     candidate = null
                     input = null
-                    onBitRateAccepted(dashPictureBitRate(picturesPerSecond, frameSizeBytes))
+                    onBitRateAccepted(dashPictureBitRate(picturesPerSecond))
                     Log.i(TAG, "Using ${info.name} for AVC (${ask.name})")
                     return
                 } catch (failure: IOException) {
@@ -203,18 +198,22 @@ class DashPictureEncoder(
     }
 
     private fun format(ask: Ask): MediaFormat =
-        MediaFormat.createVideoFormat("video/avc", 526, 300).apply {
+        MediaFormat.createVideoFormat(
+            "video/avc",
+            526,
+            300,
+        ).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, 2130708361)
             setInteger(
                 MediaFormat.KEY_BIT_RATE,
-                dashPictureBitRate(picturesPerSecond, frameSizeBytes),
+                dashPictureBitRate(picturesPerSecond),
             )
             setInteger(MediaFormat.KEY_FRAME_RATE, picturesPerSecond)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_PROFILE, 1)
             setInteger("max-bframes", 0)
             if (ask.exact) {
-                setInteger("level", MediaCodecInfo.CodecProfileLevel.AVCLevel21)
+                setInteger("level", MediaCodecInfo.CodecProfileLevel.AVCLevel41)
                 setInteger("bitrate-mode", 2)
             }
             if (ask.quick) {

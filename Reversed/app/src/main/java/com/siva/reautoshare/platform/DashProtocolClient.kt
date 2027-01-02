@@ -61,6 +61,17 @@ data class DashPictureTransferSnapshot(
     val framesPerSecond: Float = 0f,
 )
 
+internal fun stateAfterPictureSent(current: DashProtocolSnapshot): DashProtocolSnapshot =
+    if (current.phase == DashProtocolPhase.PICTURE_CONFIRMED) {
+        current
+    } else {
+        DashProtocolSnapshot(
+            DashProtocolPhase.PICTURE_PENDING,
+            "Picture packets sent; waiting for dash confirmation",
+            signedIn = true,
+        )
+    }
+
 /**
  * Implements the verified DashPorts/DashMessage/SignIn handshake boundary.
  * Each socket worker and picture callback is scoped to a protocol session.
@@ -83,6 +94,10 @@ class DashProtocolClient(context: Context) {
     private var pictureStream: PictureStreamPacketizer? = null
     private var picturePace: DashPicturePace? = null
     private var configuredPictureRate = DASH_PICTURES_PER_SECOND
+    private var configuredPictureFrameSizeBytes = 512
+    private val pictureByteBudget = DashPictureByteBudget()
+    @Volatile
+    private var pictureBudgetArmed = false
     private var lagMeter: DashLagMeter? = null
     @Volatile
     private var closed = true
@@ -119,6 +134,14 @@ class DashProtocolClient(context: Context) {
     @Volatile
     var onDashButton: ((Int) -> Unit)? = null
 
+    init {
+        pictureByteBudget.configure(
+            configuredPictureFrameSizeBytes,
+            configuredPictureRate,
+            clock(),
+        )
+    }
+
     fun snapshot(): DashProtocolSnapshot = state
 
     fun setPictureRate(framesPerSecond: Int) = synchronized(lock) {
@@ -127,7 +150,19 @@ class DashProtocolClient(context: Context) {
         }
         if (configuredPictureRate == framesPerSecond) return@synchronized
         configuredPictureRate = framesPerSecond
+        pictureByteBudget.configure(
+            configuredPictureFrameSizeBytes,
+            configuredPictureRate,
+            clock(),
+        )
         if (!closed) picturePace?.setRate(framesPerSecond)
+    }
+
+    fun setPictureFrameSizeBytes(bytes: Int) = synchronized(lock) {
+        require(bytes in 1..2_048) { "Unsupported dash frame budget: $bytes" }
+        if (configuredPictureFrameSizeBytes == bytes) return@synchronized
+        configuredPictureFrameSizeBytes = bytes
+        pictureByteBudget.configure(bytes, configuredPictureRate, clock())
     }
 
     fun pictureTransferSnapshot(): DashPictureTransferSnapshot = synchronized(lock) {
@@ -187,6 +222,8 @@ class DashProtocolClient(context: Context) {
             sockets = listOf(talk, report)
             pictureSocket = picture
             pictureStream = PictureStreamPacketizer()
+            pictureByteBudget.reset(clock())
+            pictureBudgetArmed = false
             picturePace = DashPicturePace(configuredPictureRate)
             lagMeter = DashLagMeter()
             state = DashProtocolSnapshot(
@@ -253,6 +290,8 @@ class DashProtocolClient(context: Context) {
             sockets = listOf(talk, report)
             pictureSocket = picture
             pictureStream = PictureStreamPacketizer()
+            pictureByteBudget.reset(clock())
+            pictureBudgetArmed = false
             picturePace = DashPicturePace(configuredPictureRate)
             lagMeter = DashLagMeter()
             openedSockets.clear()
@@ -416,6 +455,12 @@ class DashProtocolClient(context: Context) {
                     )
                     return false
                 }
+                val packetBytes = packets.sumOf { it.size }
+                if (pictureBudgetArmed &&
+                    !pictureByteBudget.allowFrame(packetBytes, frame.full, clock())
+                ) {
+                    return true
+                }
                 if (loggedPictureSession != expectedSessionId) {
                     Log.i(
                         "DashProtocol",
@@ -442,11 +487,7 @@ class DashProtocolClient(context: Context) {
                 }
                 lagMeter?.sent(frame.full, frame.drawnAtMillis, now)
                 picturePace?.sent(frame.full)
-                state = DashProtocolSnapshot(
-                    DashProtocolPhase.PICTURE_PENDING,
-                    "Picture packets sent; waiting for dash confirmation",
-                    signedIn = true,
-                )
+                state = stateAfterPictureSent(state)
                 true
             } catch (_: IOException) {
                 disconnectForRetry(
@@ -567,6 +608,7 @@ class DashProtocolClient(context: Context) {
                             packet.offset + packet.length,
                         ),
                         expectedSession,
+                        InetSocketAddress(packet.address, packet.port),
                     )
                 }
             } catch (_: IOException) {
@@ -582,15 +624,21 @@ class DashProtocolClient(context: Context) {
         }
     }
 
-    private fun handle(bytes: ByteArray, expectedSession: Long) {
+    private fun handle(
+        bytes: ByteArray,
+        expectedSession: Long,
+        source: InetSocketAddress,
+    ) {
         val fields = DashMessageCodec.decode(bytes)
         if (fields.isEmpty() || DashMessageCodec.isFromPhone(fields)) return
         synchronized(lock) {
             if (closed || sessionId != expectedSession) return
-            if (loggedDashPackets < 12) {
-                Log.d(
+            if (loggedDashPackets < MAX_LOGGED_DASH_PACKETS) {
+                Log.i(
                     "DashProtocol",
-                    "Dash UDP fields: " +
+                    "Inbound session=$expectedSession " +
+                        "source=${source.address.hostAddress}:${source.port} " +
+                        "fields=" +
                         fields.joinToString { "${it.group}/${it.item}:${it.value.size}B" },
                 )
                 loggedDashPackets++
@@ -598,7 +646,9 @@ class DashProtocolClient(context: Context) {
             fields.filter { it.group == 6 && it.item in setOf(4, 9) }.forEach { field ->
                 Log.i(
                     "DashProtocol",
-                    "Dash picture feedback ${field.group}/${field.item}=" +
+                    "Dash picture feedback session=$expectedSession " +
+                        "source=${source.address.hostAddress}:${source.port} " +
+                        "${field.group}/${field.item}=" +
                         (field.value.firstOrNull()?.toInt()?.and(0xff) ?: "empty"),
                 )
             }
@@ -674,6 +724,10 @@ class DashProtocolClient(context: Context) {
                         "The dash confirmed the full picture",
                         signedIn = true,
                     )
+                    if (!pictureBudgetArmed) {
+                        pictureByteBudget.resumeAfterInitialPicture(clock())
+                        pictureBudgetArmed = true
+                    }
                     if (!previouslyOpened) {
                         previouslyOpened = true
                         previouslyOpenedWifi = wifiName
@@ -1316,6 +1370,7 @@ class DashProtocolClient(context: Context) {
         const val PICTURE_PORT = 5000
         const val GREETING_ATTEMPTS = 4
         const val GREETING_TIMEOUT_MS = 5_000L
+        const val MAX_LOGGED_DASH_PACKETS = 64
         val LOOPBACK: InetAddress =
             InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         val LOOPBACK_OTHER: InetAddress =
@@ -1345,14 +1400,14 @@ class DashProtocolClient(context: Context) {
                     val pictureData = pictureSettings ?: return null
                     sequenceData +
                         byteArrayOf(0, 0, 0, 1) + pictureData +
-                        byteArrayOf(0, 0, 0, 1) + withRoyalReferencePriority(unit)
+                        byteArrayOf(0, 0, 0, 1) + unit
                 }
                 7 -> {
                     sequenceSettings = asPlainBaseline(unit)
                     null
                 }
                 8 -> {
-                    pictureSettings = withRoyalReferencePriority(unit)
+                    pictureSettings = unit
                     null
                 }
                 else -> null
@@ -1422,19 +1477,12 @@ class DashProtocolClient(context: Context) {
         private fun asPlainBaseline(unit: ByteArray): ByteArray =
             if (unit.size > 3 && unit[1] == 66.toByte()) {
                 unit.copyOf().also {
-                    it[0] = withRoyalReferencePriority(it[0])
                     it[2] = 0
-                    it[3] = 21
+                    it[3] = 41
                 }
             } else {
-                withRoyalReferencePriority(unit)
+                unit
             }
-
-        private fun withRoyalReferencePriority(header: Byte): Byte =
-            ((header.toInt() and 0x1f) or 0x20).toByte()
-
-        private fun withRoyalReferencePriority(unit: ByteArray): ByteArray =
-            unit.copyOf().also { it[0] = withRoyalReferencePriority(it[0]) }
 
         private fun unitType(unit: ByteArray): Int = unit.firstOrNull()?.toInt()?.and(31) ?: 0
 

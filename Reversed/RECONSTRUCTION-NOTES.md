@@ -297,10 +297,9 @@ sample ride, route, cost, server response, or fallback state was invented.
   ordering—raw SPS, start-code/PPS, start-code/IDR—and the regression test
   checks the first packet's FU-A/SPS header. The AVC encoder is hardware-first
   as in the original `PictureEncoder`. The H.264 SPS/PPS/IDR NAL reference
-  priority and level are normalized to NavDash's documented Royal stream
-  (`NRI=1`, Baseline level 2.1); this intentionally differs from the
-  decompiled Android app's level-4.1 SPS rewrite and still needs real-dash
-  confirmation.
+  priority is preserved from the original NALs, and the Baseline SPS level is
+  rewritten to 4.1 as in the recovered `PictureStream`; the exact encoder
+  configuration likewise requests AVC level 4.1 as in `PictureEncoder`.
 - **Live test after correction:** the phone completed sign-in and sent a
   9,648-byte keyframe in eight RTP packets; its first payload begins
   `3c 87 42 00 15`, matching the NavDash Royal FU-A/SPS signature. The first
@@ -321,10 +320,14 @@ Compose recreation. The recreation uses a source-backed Canvas producer
 instead; its visual parity remains approximate.
 
 The current implementation now adds `DashPictureEncoder.kt`, matching the
-recoverable MediaCodec lifecycle (AVC 526x300 input surface, bitrate/profile
-attempts, codec-config/IDR frame flags, output timestamps, and draw-to-output
-correlation), and `LiveDashPictureSource.kt`, which draws only the current
-recorder/media/protocol state. It is connected to `DashProtocolClient` after
+recoverable MediaCodec lifecycle (fixed 526x300 AVC stream, original
+frame-rate-based bitrate targets, profile attempts, codec-config/IDR frame
+flags, output timestamps, and draw-to-output correlation). The RTP byte budget
+is enforced independently after packetization, but is held off until the dash
+confirms the first full picture so an unconfirmed stream can recover from lost
+startup frames. `LiveDashPictureSource.kt`
+draws only the current recorder/media/protocol state. The bike stream remains
+fixed at 526x300. The encoder is connected to `DashProtocolClient` after
 `PICTURE_OPEN`; codec-config frames update the packetizer SPS/PPS state without
 being treated as failed pictures. This is a source-backed equivalent
 producer, not a claim of exact `DashPainter` visual parity.

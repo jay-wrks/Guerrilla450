@@ -679,7 +679,6 @@ private fun MainNavigation(
         mutableIntStateOf(settingsStore.dashFrameSizeBytes())
     }
     val currentDashFrameRate by rememberUpdatedState(dashFrameRate)
-    val currentDashFrameSizeBytes by rememberUpdatedState(dashFrameSizeBytes)
     val weatherRepository = remember { OpenMeteoWeatherRepository() }
     val dashRidePolicy = remember { DashRidePolicy() }
     val deviceNotice = remember { DeviceNoticeNotifier(context) }
@@ -809,6 +808,13 @@ private fun MainNavigation(
     LaunchedEffect(plannedNavigation) {
         routePaceTracker.reset()
     }
+    LaunchedEffect(dashProtocol, localDashSimulator) {
+        while (isActive) {
+            bikePictureTransfer = dashProtocol.pictureTransferSnapshot()
+            localDashState = localDashSimulator.snapshot()
+            delay(250L)
+        }
+    }
     LaunchedEffect(
         rideRecorder,
         activeRide,
@@ -822,7 +828,9 @@ private fun MainNavigation(
         var weatherJob: Job? = null
         while (isActive) {
             dashProtocol.setPictureRate(currentDashFrameRate)
+            dashProtocol.setPictureFrameSizeBytes(settingsStore.dashFrameSizeBytes())
             localPreviewProtocol.setPictureRate(currentDashFrameRate)
+            localPreviewProtocol.setPictureFrameSizeBytes(settingsStore.dashFrameSizeBytes())
             val recordedRide = rideRecorder.snapshot()
             val dashGps = liveDashGps.snapshot()
             groupRideController.updateGps(dashGps)
@@ -938,7 +946,6 @@ private fun MainNavigation(
                 localPreviewProtocol.stop()
                 localDashSimulator.stop()
             }
-            localDashState = localDashSimulator.snapshot()
             localPreviewProtocolState = localPreviewProtocol.snapshot()
             localPreviewProtocolSession = localPreviewProtocol.sessionId()
             if (!currentDashEnabled) {
@@ -963,8 +970,6 @@ private fun MainNavigation(
                 }
             }
             dashProtocolState = dashProtocol.snapshot()
-            localDashState = localDashSimulator.snapshot()
-            bikePictureTransfer = dashProtocol.pictureTransferSnapshot()
             if (dashProtocol.shouldStopBikeReconnect()) {
                 bikeConnectionController.stopAutomaticReconnectAfterDashFailure()
             }
@@ -1141,7 +1146,6 @@ private fun MainNavigation(
             val encoder = runCatching {
                 DashPictureEncoder(
                     picturesPerSecond = dashFrameRate,
-                    frameSizeBytes = dashFrameSizeBytes,
                     source = dashPictureSource::draw,
                     onEncoded = { frame ->
                         if (!frame.codecConfig) {
@@ -1169,10 +1173,7 @@ private fun MainNavigation(
                         ) {
                             break
                         }
-                        encoder.updateTarget(
-                            currentDashFrameRate,
-                            currentDashFrameSizeBytes,
-                        )
+                        encoder.updateTarget(currentDashFrameRate)
                         if (dashProtocol.snapshot().signedIn ||
                             dashConnection.protocolReady
                         ) {
@@ -1208,7 +1209,6 @@ private fun MainNavigation(
             val encoder = runCatching {
                 DashPictureEncoder(
                     picturesPerSecond = dashFrameRate,
-                    frameSizeBytes = dashFrameSizeBytes,
                     source = dashPictureSource::draw,
                     onEncoded = { frame ->
                         if (!frame.codecConfig) {
@@ -1236,10 +1236,7 @@ private fun MainNavigation(
                         ) {
                             break
                         }
-                        encoder.updateTarget(
-                            currentDashFrameRate,
-                            currentDashFrameSizeBytes,
-                        )
+                        encoder.updateTarget(currentDashFrameRate)
                         val now = System.nanoTime() / 1_000_000L
                         if (localPreviewProtocol.mayDrawPicture(now, localPreviewProtocolSession)) {
                             encoder.draw()
@@ -3020,8 +3017,6 @@ private fun DashScreen(
     } else {
         localSimulator.framesPerSecond
     }
-    val activeEncoderBitRate = previewSource.activeEncoderBitRate()
-    val encodedOutputKilobytesPerSecond = previewSource.encodedOutputKilobytesPerSecond()
     val currentStreamBytes by rememberUpdatedState(streamBytes)
     var streamRateKilobytesPerSecond by remember { mutableStateOf(0f) }
     val streamByteSamples = remember { ArrayDeque<Pair<Long, Long>>() }
@@ -3202,22 +3197,6 @@ private fun DashScreen(
                         )
                         Text(
                             "${String.format(java.util.Locale.ROOT, "%.1f", streamRateKilobytesPerSecond)} KB/s",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            activeEncoderBitRate?.let { bitRate ->
-                                "AVC target request: ${
-                                    formatKilobytes(bitRate / 8_192f)
-                                }/s"
-                            } ?: "Encoder inactive",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            "AVC output: ${
-                                formatKilobytes(encodedOutputKilobytesPerSecond)
-                            }/s",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -4112,9 +4091,9 @@ private fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Dash frame size target", style = MaterialTheme.typography.titleMedium)
+                    Text("Transfer budget per frame", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Average encoder target · lower sizes may reduce image quality",
+                        "Average RTP budget = size × FPS · actual FPS may be lower",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -4786,7 +4765,10 @@ private fun ToggleCard(
 @Composable
 private fun ScreenList(content: @Composable () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Spacer(Modifier.height(12.dp))

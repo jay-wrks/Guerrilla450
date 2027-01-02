@@ -54,7 +54,6 @@ class DashKeepAliveService : Service() {
     private var encoder: DashPictureEncoder? = null
     private var encoderSession = Long.MIN_VALUE
     private var encoderFrameRate = 0
-    private var encoderFrameSizeBytes = 0
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotificationText: String? = null
     private var gpsUnavailable = false
@@ -270,6 +269,9 @@ class DashKeepAliveService : Service() {
         while (serviceScope?.isActive == true) {
             val frameRate = session.settingsStore.dashFramesPerSecond()
             session.dashProtocol.setPictureRate(frameRate)
+            session.dashProtocol.setPictureFrameSizeBytes(
+                session.settingsStore.dashFrameSizeBytes(),
+            )
             if (session.dashProtocol.snapshot().phase in PICTURE_PHASES) {
                 drawPictureIfReady(session)
             } else {
@@ -284,13 +286,11 @@ class DashKeepAliveService : Service() {
         val protocol = session.dashProtocol
         val sessionId = protocol.sessionId()
         val frameRate = session.settingsStore.dashFramesPerSecond()
-        val frameSizeBytes = session.settingsStore.dashFrameSizeBytes()
         if (encoder == null || encoderSession != sessionId) {
             closeEncoder()
             encoder = try {
                 DashPictureEncoder(
                     picturesPerSecond = frameRate,
-                    frameSizeBytes = frameSizeBytes,
                     source = session.dashPictureSource::draw,
                     onEncoded = { frame ->
                         if (!frame.codecConfig) {
@@ -312,17 +312,13 @@ class DashKeepAliveService : Service() {
             }
             encoderSession = sessionId
             encoderFrameRate = frameRate
-            encoderFrameSizeBytes = frameSizeBytes
         }
         val now = System.nanoTime() / 1_000_000L
         if (encoder != null && protocol.mayDrawPicture(now, sessionId)) {
             try {
-                if (encoderFrameRate != frameRate ||
-                    encoderFrameSizeBytes != frameSizeBytes
-                ) {
-                    encoder?.updateTarget(frameRate, frameSizeBytes)
+                if (encoderFrameRate != frameRate) {
+                    encoder?.updateTarget(frameRate)
                     encoderFrameRate = frameRate
-                    encoderFrameSizeBytes = frameSizeBytes
                 }
                 encoder?.draw()
                 protocol.markPictureDrawn(now, sessionId)
@@ -339,7 +335,6 @@ class DashKeepAliveService : Service() {
         encoder = null
         encoderSession = Long.MIN_VALUE
         encoderFrameRate = 0
-        encoderFrameSizeBytes = 0
     }
 
     private fun stopScreenShareIfYouTubeWasLeft(session: DashSessionRuntime, now: Long) {

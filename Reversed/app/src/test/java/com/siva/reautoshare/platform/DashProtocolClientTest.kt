@@ -31,4 +31,19 @@ class DashProtocolClientTest {
             DashProtocolClient.DashMessageCodec.buttonCodes(fields),
         )
     }
+
+    @Test
+    fun sendingAnotherFrameDoesNotClearDashPictureConfirmation() {
+        val confirmed = DashProtocolSnapshot(
+            DashProtocolPhase.PICTURE_CONFIRMED,
+            "The dash confirmed the full picture",
+            signedIn = true,
+        )
+
+        assertEquals(confirmed, stateAfterPictureSent(confirmed))
+        assertEquals(
+            DashProtocolPhase.PICTURE_PENDING,
+            stateAfterPictureSent(DashProtocolSnapshot(DashProtocolPhase.PICTURE_OPEN)).phase,
+        )
+    }
 }
