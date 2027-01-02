@@ -118,6 +118,7 @@ import com.siva.reautoshare.data.RiderProfileStore
 import com.siva.reautoshare.platform.BluetoothWatcher
 import com.siva.reautoshare.platform.BikeConnectionController
 import com.siva.reautoshare.platform.BikeConnectionSnapshot
+import com.siva.reautoshare.platform.shouldReconnectSavedBike
 import com.siva.reautoshare.platform.DashInputController
 import com.siva.reautoshare.platform.DashDisplayView
 import com.siva.reautoshare.platform.DashSessionRuntimeHolder
@@ -1263,7 +1264,9 @@ private fun MainNavigation(
             if (!dashServiceOwned) {
                 onMessage("Android couldn't start the background dash service")
             }
-            bikeConnectionController.reconnectSaved()
+            if (shouldReconnectSavedBike(bikeConnectionController.snapshot().phase)) {
+                bikeConnectionController.reconnectSaved()
+            }
         }
     }
     DisposableEffect(bikeConnectionController) {

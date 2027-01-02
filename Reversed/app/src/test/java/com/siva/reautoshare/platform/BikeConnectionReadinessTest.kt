@@ -7,6 +7,17 @@ import org.junit.Test
 
 class BikeConnectionReadinessTest {
     @Test
+    fun savedReconnectDoesNotReplaceAnActiveOrPendingBikeConnection() {
+        assertTrue(shouldReconnectSavedBike(BikeConnectionPhase.OFF))
+        assertTrue(shouldReconnectSavedBike(BikeConnectionPhase.FAILED))
+        assertFalse(shouldReconnectSavedBike(BikeConnectionPhase.SCANNING))
+        assertFalse(shouldReconnectSavedBike(BikeConnectionPhase.CONNECTING))
+        assertFalse(shouldReconnectSavedBike(BikeConnectionPhase.WIFI_CONNECTED))
+        assertFalse(shouldReconnectSavedBike(BikeConnectionPhase.LOST))
+        assertFalse(shouldReconnectSavedBike(BikeConnectionPhase.RETRYING))
+    }
+
+    @Test
     fun bikeNetworkIsNotReadyUntilAnIpv4AddressIsAssigned() {
         assertFalse(hasIpv4Address(emptyList()))
         assertFalse(hasIpv4Address(listOf(InetAddress.getByName("fe80::1"))))

@@ -38,6 +38,9 @@ enum class BikeConnectionPhase {
     FAILED,
 }
 
+internal fun shouldReconnectSavedBike(phase: BikeConnectionPhase): Boolean =
+    phase == BikeConnectionPhase.OFF || phase == BikeConnectionPhase.FAILED
+
 data class BikeConnectionSnapshot(
     val phase: BikeConnectionPhase = BikeConnectionPhase.OFF,
     val wifiName: String? = null,
