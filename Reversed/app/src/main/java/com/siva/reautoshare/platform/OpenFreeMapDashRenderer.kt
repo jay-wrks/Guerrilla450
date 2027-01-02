@@ -3,6 +3,7 @@ package com.siva.reautoshare.platform
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -70,13 +71,28 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         val mapLongitude = cameraCenter?.second ?: longitude
         val center = worldPoint(mapLatitude, mapLongitude, level)
         val worldSize = TILE_SIZE * 2.0.pow(level)
+        val followingRoute = route != null && cameraCenter == null
+        val mapCenterY = if (followingRoute) viewportHeight * FOLLOW_POSITION_Y else viewportHeight / 2f
+        val bearing = if (followingRoute) {
+            ride.bearingDegrees?.takeIf {
+                ride.speedAvailable && ride.speedMetersPerSecond >= MOVING_SPEED_METERS_PER_SECOND
+            } ?: route?.let { routeBearing(it, progress?.alongMeters) }
+        } else {
+            ride.bearingDegrees
+        }
+        val perspective = if (followingRoute) {
+            navigationPerspective(viewportWidth, viewportHeight)
+        } else {
+            null
+        }
 
         currentZoom = level
         canvas.drawColor(MAP_BACKGROUND)
         canvas.save()
         canvas.clipRect(0f, 0f, viewportWidth, viewportHeight)
-        canvas.rotate(-(ride.bearingDegrees ?: 0f), viewportWidth / 2f, viewportHeight / 2f)
-        drawTiles(canvas, center.first, center.second, level, viewportWidth, viewportHeight)
+        canvas.rotate(-(bearing ?: 0f), viewportWidth / 2f, mapCenterY)
+        perspective?.let(canvas::concat)
+        drawTiles(canvas, center.first, center.second, level, viewportWidth, viewportHeight, mapCenterY)
         if (route != null) {
             drawRoute(
                 canvas,
@@ -88,12 +104,34 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 level,
                 viewportWidth,
                 viewportHeight,
+                mapCenterY,
             )
         }
         canvas.restore()
 
-        if (cameraCenter == null) {
-            drawPosition(canvas, ride.bearingDegrees, viewportWidth, viewportHeight)
+        if (followingRoute) {
+            val snappedPosition = progress
+                ?.takeIf { it.offRouteMeters <= ROUTE_SNAP_METERS }
+                ?.let { routePointAtDistance(checkNotNull(route), it.alongMeters) }
+            val navigationLatitude = snappedPosition?.first ?: latitude
+            val navigationLongitude = snappedPosition?.second ?: longitude
+            val projectedPosition = screenPoint(
+                navigationLatitude,
+                navigationLongitude,
+                center.first,
+                center.second,
+                worldSize,
+                level,
+                viewportWidth,
+                viewportHeight,
+                mapCenterY,
+            )
+            val position = floatArrayOf(projectedPosition.first, projectedPosition.second)
+            perspective?.mapPoints(position)
+            rotateScreenPoint(position, bearing, viewportWidth / 2f, mapCenterY)
+            drawNavigationPosition(canvas, position[0], position[1])
+        } else if (cameraCenter == null) {
+            drawPositionAt(canvas, viewportWidth / 2f, mapCenterY, bearing)
         } else {
             val position = screenPoint(
                 latitude,
@@ -104,6 +142,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 level,
                 viewportWidth,
                 viewportHeight,
+                mapCenterY,
             )
             drawPositionAt(canvas, position.first, position.second)
         }
@@ -118,6 +157,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 level,
                 viewportWidth,
                 viewportHeight,
+                followingRoute,
             )
         }
     }
@@ -129,13 +169,14 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         zoom: Int,
         viewportWidth: Float,
         viewportHeight: Float,
+        mapCenterY: Float,
     ) {
         val dataZoom = min(zoom, MAX_DATA_ZOOM)
         val displayFactor = 1 shl (zoom - dataZoom)
         val dataCenterX = centerX / displayFactor
         val dataCenterY = centerY / displayFactor
         val halfWidth = viewportWidth / (2.0 * displayFactor)
-        val halfHeight = viewportHeight / (2.0 * displayFactor)
+        val halfHeight = max(mapCenterY, viewportHeight - mapCenterY) / displayFactor
         val minX = floor((dataCenterX - halfWidth) / TILE_SIZE).toInt()
         val maxX = floor((dataCenterX + halfWidth) / TILE_SIZE).toInt()
         val minY = floor((dataCenterY - halfHeight) / TILE_SIZE).toInt().coerceAtLeast(0)
@@ -153,9 +194,9 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 } ?: continue
                 val factor = 1 shl (zoom - source.zoom)
                 val sourceLeft = source.x * factor * TILE_SIZE - centerX + viewportWidth / 2.0
-                val sourceTop = source.y * factor * TILE_SIZE - centerY + viewportHeight / 2.0
+                val sourceTop = source.y * factor * TILE_SIZE - centerY + mapCenterY
                 val targetLeft = x * displayFactor * TILE_SIZE - centerX + viewportWidth / 2.0
-                val targetTop = y * displayFactor * TILE_SIZE - centerY + viewportHeight / 2.0
+                val targetTop = y * displayFactor * TILE_SIZE - centerY + mapCenterY
                 val targetRight = targetLeft + TILE_SIZE * displayFactor
                 val targetBottom = targetTop + TILE_SIZE * displayFactor
                 val scale = TILE_SIZE * factor / VECTOR_EXTENT
@@ -275,6 +316,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         zoom: Int,
         viewportWidth: Float,
         viewportHeight: Float,
+        mapCenterY: Float,
     ) {
         if (route.points.size < 2) return
         currentZoom = zoom
@@ -288,6 +330,7 @@ internal class OpenFreeMapDashRenderer(context: Context) {
                 zoom,
                 viewportWidth,
                 viewportHeight,
+                mapCenterY,
             )
         }
         val distances = DoubleArray(projected.size)
@@ -326,16 +369,16 @@ internal class OpenFreeMapDashRenderer(context: Context) {
             }
         }
         stroke.color = PASSED_ROUTE
-        stroke.strokeWidth = 5f
+        stroke.strokeWidth = 7f
         canvas.drawPath(passed, stroke)
         stroke.color = ROUTE_HALO
-        stroke.strokeWidth = 17f
+        stroke.strokeWidth = 23f
         canvas.drawPath(ahead, stroke)
         stroke.color = ROAD_HALO
-        stroke.strokeWidth = 10f
+        stroke.strokeWidth = 16f
         canvas.drawPath(ahead, stroke)
         stroke.color = ROUTE_BLUE
-        stroke.strokeWidth = 6.5f
+        stroke.strokeWidth = 10f
         canvas.drawPath(ahead, stroke)
 
         fill.color = DESTINATION_RING
@@ -375,6 +418,25 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         canvas.drawPath(arrow, fill)
     }
 
+    private fun drawNavigationPosition(canvas: Canvas, x: Float, y: Float) {
+        fill.color = POSITION_HALO
+        canvas.drawCircle(x, y + 1f, 15f, fill)
+        val arrow = Path().apply {
+            moveTo(x, y - 17f)
+            lineTo(x - 11f, y + 12f)
+            lineTo(x, y + 7f)
+            lineTo(x + 11f, y + 12f)
+            close()
+        }
+        stroke.color = Color.WHITE
+        stroke.strokeWidth = 5f
+        canvas.drawPath(arrow, stroke)
+        fill.color = ROUTE_BLUE
+        canvas.drawPath(arrow, fill)
+        fill.color = Color.WHITE
+        canvas.drawCircle(x, y + 2f, 2f, fill)
+    }
+
     private fun drawCaption(
         canvas: Canvas,
         route: GpxRoute.Way?,
@@ -385,7 +447,21 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         zoom: Int,
         viewportWidth: Float,
         viewportHeight: Float,
+        navigationMode: Boolean,
     ) {
+        if (navigationMode && route != null) {
+            drawNavigationCaption(
+                canvas,
+                route,
+                progress,
+                units,
+                guidance,
+                arrival,
+                viewportWidth,
+                viewportHeight,
+            )
+            return
+        }
         fill.color = CAPTION_BACKGROUND
         canvas.drawRoundRect(RectF(8f, 6f, viewportWidth - 8f, 42f), 8f, 8f, fill)
         drawText(canvas, route?.name ?: "Map", 27f, 20f, LABEL_ACCENT, 21f, viewportWidth - 40f)
@@ -428,6 +504,210 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         }
     }
 
+    private fun drawNavigationCaption(
+        canvas: Canvas,
+        route: GpxRoute.Way,
+        progress: GpxRouteProgress?,
+        units: String,
+        guidance: String?,
+        arrival: String?,
+        viewportWidth: Float,
+        viewportHeight: Float,
+    ) {
+        fill.color = NAVIGATION_BANNER
+        canvas.drawRoundRect(
+            RectF(8f, 6f, viewportWidth - 8f, 60f),
+            10f,
+            10f,
+            fill,
+        )
+        drawTurnArrow(canvas, guidance, 31f, 33f)
+        val instruction = guidance?.substringBefore(" · ") ?: "Following route"
+        val distance = guidance?.substringAfter(" · ", "").orEmpty()
+        drawText(
+            canvas,
+            instruction,
+            28f,
+            viewportWidth * 0.53f,
+            LABEL_TEXT,
+            17f,
+            viewportWidth - 76f,
+        )
+        if (distance.isNotBlank()) {
+            drawText(
+                canvas,
+                distance,
+                49f,
+                viewportWidth * 0.53f,
+                LABEL_MUTED,
+                12f,
+                viewportWidth - 76f,
+            )
+        }
+
+        fill.color = NAVIGATION_BANNER
+        canvas.drawRoundRect(
+            RectF(8f, viewportHeight - 40f, viewportWidth - 8f, viewportHeight - 6f),
+            9f,
+            9f,
+            fill,
+        )
+        val progressText = progress?.let {
+            "${formatRideDistance(it.alongMeters, units)} of " +
+                "${formatRideDistance(it.routeLengthMeters, units)} ${if (units == "mi") "mi" else "km"}"
+        } ?: route.name
+        drawText(
+            canvas,
+            progressText,
+            viewportHeight - 18f,
+            viewportWidth * 0.34f,
+            LABEL_TEXT,
+            13f,
+            viewportWidth * 0.56f,
+        )
+        drawText(
+            canvas,
+            arrival ?: "Navigation",
+            viewportHeight - 18f,
+            viewportWidth * 0.82f,
+            LABEL_ACCENT,
+            13f,
+            viewportWidth * 0.30f,
+        )
+    }
+
+    private fun drawTurnArrow(canvas: Canvas, guidance: String?, x: Float, y: Float) {
+        val turn = guidance.orEmpty().lowercase()
+        val arrow = Path().apply {
+            when {
+                "left" in turn -> {
+                    moveTo(x + 6f, y + 10f)
+                    lineTo(x + 6f, y - 4f)
+                    lineTo(x - 8f, y - 4f)
+                    moveTo(x - 2f, y - 10f)
+                    lineTo(x - 8f, y - 4f)
+                    lineTo(x - 2f, y + 2f)
+                }
+                "right" in turn -> {
+                    moveTo(x - 6f, y + 10f)
+                    lineTo(x - 6f, y - 4f)
+                    lineTo(x + 8f, y - 4f)
+                    moveTo(x + 2f, y - 10f)
+                    lineTo(x + 8f, y - 4f)
+                    lineTo(x + 2f, y + 2f)
+                }
+                "u-turn" in turn -> {
+                    moveTo(x + 9f, y + 7f)
+                    lineTo(x + 9f, y - 5f)
+                    lineTo(x - 7f, y - 5f)
+                    lineTo(x - 7f, y + 7f)
+                }
+                else -> {
+                    moveTo(x, y + 10f)
+                    lineTo(x, y - 10f)
+                    moveTo(x - 7f, y - 3f)
+                    lineTo(x, y - 10f)
+                    lineTo(x + 7f, y - 3f)
+                }
+            }
+        }
+        stroke.color = LABEL_ACCENT
+        stroke.strokeWidth = 4f
+        canvas.drawPath(arrow, stroke)
+    }
+
+    private fun navigationPerspective(width: Float, height: Float): Matrix =
+        Matrix().apply {
+            val source = floatArrayOf(
+                0f, 0f,
+                width, 0f,
+                width, height,
+                0f, height,
+            )
+            val inset = width * PERSPECTIVE_TOP_INSET
+            val target = floatArrayOf(
+                inset, 0f,
+                width - inset, 0f,
+                width, height,
+                0f, height,
+            )
+            setPolyToPoly(source, 0, target, 0, 4)
+        }
+
+    private fun routeBearing(route: GpxRoute.Way, alongMeters: Double?): Float? {
+        val points = route.points
+        if (points.size < 2) return null
+        val targetDistance = alongMeters?.coerceAtLeast(0.0) ?: 0.0
+        var traversed = 0.0
+        for (index in 1 until points.size) {
+            val start = points[index - 1]
+            val end = points[index]
+            val segmentDistance = distanceMeters(
+                start.latitude,
+                start.longitude,
+                end.latitude,
+                end.longitude,
+            )
+            if (traversed + segmentDistance >= targetDistance || index == points.lastIndex) {
+                val startLatitude = Math.toRadians(start.latitude)
+                val endLatitude = Math.toRadians(end.latitude)
+                val longitudeDelta = Math.toRadians(end.longitude - start.longitude)
+                val y = sin(longitudeDelta) * cos(endLatitude)
+                val x = cos(startLatitude) * sin(endLatitude) -
+                    sin(startLatitude) * cos(endLatitude) * cos(longitudeDelta)
+                return Math.toDegrees(atan2(y, x)).toFloat()
+            }
+            traversed += segmentDistance
+        }
+        return null
+    }
+
+    private fun routePointAtDistance(
+        route: GpxRoute.Way,
+        alongMeters: Double,
+    ): Pair<Double, Double>? {
+        val points = route.points
+        if (points.isEmpty()) return null
+        if (points.size == 1) return points.first().latitude to points.first().longitude
+        val target = alongMeters.coerceAtLeast(0.0)
+        var traversed = 0.0
+        for (index in 1 until points.size) {
+            val start = points[index - 1]
+            val end = points[index]
+            val segmentDistance = distanceMeters(
+                start.latitude,
+                start.longitude,
+                end.latitude,
+                end.longitude,
+            )
+            if (traversed + segmentDistance >= target || index == points.lastIndex) {
+                val fraction = if (segmentDistance > 0.0) {
+                    ((target - traversed) / segmentDistance).coerceIn(0.0, 1.0)
+                } else {
+                    0.0
+                }
+                return (start.latitude + (end.latitude - start.latitude) * fraction) to
+                    (start.longitude + (end.longitude - start.longitude) * fraction)
+            }
+            traversed += segmentDistance
+        }
+        return points.last().latitude to points.last().longitude
+    }
+
+    private fun rotateScreenPoint(
+        point: FloatArray,
+        bearing: Float?,
+        centerX: Float,
+        centerY: Float,
+    ) {
+        if (bearing == null) return
+        val angle = Math.toRadians(-bearing.toDouble())
+        val dx = point[0] - centerX
+        val dy = point[1] - centerY
+        point[0] = centerX + (dx * cos(angle) - dy * sin(angle)).toFloat()
+        point[1] = centerY + (dx * sin(angle) + dy * cos(angle)).toFloat()
+    }
+
     private fun drawText(
         canvas: Canvas,
         text: String,
@@ -462,13 +742,14 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         zoom: Int,
         viewportWidth: Float,
         viewportHeight: Float,
+        mapCenterY: Float,
     ): Pair<Float, Float> {
         val point = worldPoint(latitude, longitude, zoom)
         var dx = point.first - centerX
         if (dx > worldSize / 2.0) dx -= worldSize
         if (dx < -worldSize / 2.0) dx += worldSize
         return (viewportWidth / 2.0 + dx).toFloat() to
-            (viewportHeight / 2.0 + point.second - centerY).toFloat()
+            (mapCenterY + point.second - centerY).toFloat()
     }
 
     private fun distanceMeters(
@@ -496,24 +777,24 @@ internal class OpenFreeMapDashRenderer(context: Context) {
     }
 
     private fun areaColour(area: VectorTileArea): Int = when (area) {
-        VectorTileArea.GRASS -> -15783391
-        VectorTileArea.WOOD -> -15981024
-        VectorTileArea.WATER -> -15914158
-        VectorTileArea.BUILDING -> -14999230
+        VectorTileArea.GRASS -> 0xFFE8F1E4.toInt()
+        VectorTileArea.WOOD -> 0xFFDCEBD6.toInt()
+        VectorTileArea.WATER -> 0xFFCDE7F2.toInt()
+        VectorTileArea.BUILDING -> 0xFFE8E9EB.toInt()
     }
 
     private fun lineColour(line: VectorTileLine): Int = when (line) {
-        VectorTileLine.SERVICE -> -41816
-        VectorTileLine.TRACK -> -19129
-        VectorTileLine.STREAM -> -1117697
-        VectorTileLine.MINOR -> -3748630
-        VectorTileLine.RAIL -> -6642743
-        VectorTileLine.MOTORWAY -> -12169088
-        VectorTileLine.TRUNK -> -13222294
-        VectorTileLine.PRIMARY -> -13485726
-        VectorTileLine.SECONDARY -> -11906425
-        VectorTileLine.TERTIARY -> -14721882
-        VectorTileLine.RIVER -> -15120257
+        VectorTileLine.SERVICE -> 0xFFD8C6A7.toInt()
+        VectorTileLine.TRACK -> 0xFFE5D9C7.toInt()
+        VectorTileLine.STREAM -> 0xFF9CCFE5.toInt()
+        VectorTileLine.MINOR -> Color.WHITE
+        VectorTileLine.RAIL -> 0xFFC7BFC9.toInt()
+        VectorTileLine.MOTORWAY -> 0xFFEFC88B.toInt()
+        VectorTileLine.TRUNK -> 0xFFF0D5A6.toInt()
+        VectorTileLine.PRIMARY -> 0xFFF1DDB9.toInt()
+        VectorTileLine.SECONDARY -> Color.WHITE
+        VectorTileLine.TERTIARY -> Color.WHITE
+        VectorTileLine.RIVER -> 0xFF9CCFE5.toInt()
     }
 
     private fun lineWidth(line: VectorTileLine): Double = when (line) {
@@ -545,19 +826,24 @@ internal class OpenFreeMapDashRenderer(context: Context) {
         const val MAX_DATA_ZOOM = 14
         const val MAX_MERCATOR_LATITUDE = 85.05112878
         const val EARTH_RADIUS_METERS = 6_371_008.8
-        const val MAP_BACKGROUND = -16118499
-        const val ROAD_HALO = -16118499
-        const val PASSED_ROUTE = -1720813400
-        const val ROUTE_HALO = 1_431_151_615
-        const val ROUTE_BLUE = -11688961
-        const val DESTINATION_RING = -16118499
-        const val DESTINATION_FILL = -657409
-        const val POSITION_HALO = -16118499
-        const val POSITION_FILL = -12717918
-        const val CAPTION_BACKGROUND = 0xD9181F2C.toInt()
-        const val LABEL_ACCENT = -657409
-        const val LABEL_TEXT = Color.WHITE
-        const val LABEL_MUTED = -4932390
+        const val MAP_BACKGROUND = 0xFFF4F5F3.toInt()
+        const val ROAD_HALO = 0xFFD4D9DD.toInt()
+        const val PASSED_ROUTE = 0xFF9AA5AF.toInt()
+        const val ROUTE_HALO = Color.WHITE
+        const val ROUTE_BLUE = 0xFFD42C3A.toInt()
+        const val DESTINATION_RING = Color.WHITE
+        const val DESTINATION_FILL = 0xFFD42C3A.toInt()
+        const val POSITION_HALO = Color.WHITE
+        const val POSITION_FILL = 0xFFD42C3A.toInt()
+        const val CAPTION_BACKGROUND = 0xEFFFFFFF.toInt()
+        const val NAVIGATION_BANNER = 0xF7FFFFFF.toInt()
+        const val FOLLOW_POSITION_Y = 0.70f
+        const val PERSPECTIVE_TOP_INSET = 0.15f
+        const val MOVING_SPEED_METERS_PER_SECOND = 1.0f
+        const val ROUTE_SNAP_METERS = 60.0
+        const val LABEL_ACCENT = 0xFFD42C3A.toInt()
+        const val LABEL_TEXT = 0xFF242A30.toInt()
+        const val LABEL_MUTED = 0xFF5E6872.toInt()
 
         fun atan2(y: Double, x: Double): Double = kotlin.math.atan2(y, x)
     }

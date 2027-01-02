@@ -61,6 +61,10 @@ route. Use **Confirm destination** to set the route for the dash. GPS is
 required for routing, and search, routing, and map tiles require internet.
 Confirmed destinations are saved locally; use the history button beside search
 to select one again and recalculate its route.
+The active dash map follows the current position at close street-level zoom,
+uses a light, perspective-pitched road view with a direction arrow, keeps the
+position below center so the upcoming route stays visible, and highlights the
+next turn and remaining distance.
 
 ## Background bike dash
 

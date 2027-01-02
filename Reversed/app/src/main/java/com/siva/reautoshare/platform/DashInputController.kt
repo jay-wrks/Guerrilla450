@@ -68,7 +68,7 @@ data class DashInputSnapshot(
         } == true
 
     private companion object {
-        const val DEFAULT_MAP_ZOOM = 14
+        const val DEFAULT_MAP_ZOOM = 17
         const val DEVICE_CONTROLS_MILLIS = 6_000L
         const val MUSIC_BESIDE_MILLIS = 6_000L
         const val CONTROL_MESSAGE_MILLIS = 6_000L
