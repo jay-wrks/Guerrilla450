@@ -77,6 +77,14 @@ class LocalDashVideoSource(context: Context) {
     private var paused = false
     private var videoUri: Uri? = null
     private var transform = DashVideoTransform()
+    private var frameIntervalMillis = DEFAULT_FRAME_INTERVAL_MILLIS
+
+    fun setFrameRate(framesPerSecond: Int) = synchronized(lock) {
+        require(framesPerSecond in 1..DASH_MAX_FRAME_RATE) {
+            "Unsupported video frame rate: $framesPerSecond"
+        }
+        frameIntervalMillis = 1_000L / framesPerSecond
+    }
 
     fun select(uri: Uri): String? = synchronized(lock) {
         val candidate = MediaMetadataRetriever()
@@ -306,7 +314,7 @@ class LocalDashVideoSource(context: Context) {
             currentFrame = previewFrame
             if (!paused) startAudioLocked()
         }
-        if (paused || durationMillis <= 0L || now - lastDecodedAtMillis < FRAME_INTERVAL_MILLIS) {
+        if (paused || durationMillis <= 0L || now - lastDecodedAtMillis < frameIntervalMillis) {
             return currentFrame ?: previewFrame
         }
         val position = currentPlaybackPositionLocked() % durationMillis
@@ -601,7 +609,7 @@ class LocalDashVideoSource(context: Context) {
         const val TAG = "LocalDashVideoSource"
         const val FRAME_WIDTH = 526
         const val FRAME_HEIGHT = 300
-        const val FRAME_INTERVAL_MILLIS = 250L
+        const val DEFAULT_FRAME_INTERVAL_MILLIS = 250L
         const val MIN_SCALE = 1f
         const val MAX_SCALE = 4f
         const val MAX_PAN = 1.5f

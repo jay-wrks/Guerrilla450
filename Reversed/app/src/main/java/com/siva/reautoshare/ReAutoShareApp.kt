@@ -717,6 +717,9 @@ private fun MainNavigation(
     var dashFrameRate by rememberSaveable {
         mutableIntStateOf(settingsStore.dashFramesPerSecond())
     }
+    LaunchedEffect(sessionRuntime.localVideoSource, dashFrameRate) {
+        sessionRuntime.localVideoSource.setFrameRate(dashFrameRate)
+    }
     var dashFrameSizeBytes by rememberSaveable {
         mutableIntStateOf(settingsStore.dashFrameSizeBytes())
     }

@@ -223,6 +223,7 @@ class DashKeepAliveService : Service() {
     private suspend fun runPictureStream(session: DashSessionRuntime) {
         while (serviceScope?.isActive == true) {
             val frameRate = session.settingsStore.dashFramesPerSecond()
+            session.localVideoSource.setFrameRate(frameRate)
             session.dashProtocol.setPictureRate(frameRate)
             session.dashProtocol.setPictureFrameSizeBytes(
                 session.settingsStore.dashFrameSizeBytes(),
