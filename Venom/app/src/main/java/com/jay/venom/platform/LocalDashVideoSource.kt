@@ -264,6 +264,8 @@ class LocalDashVideoSource(context: Context) {
 
     fun handleDashKey(key: Int): Boolean = when (key) {
         VIDEO_PLAY_PAUSE -> togglePlayback()
+        VIDEO_SEEK_BACKWARD -> seekBy(-VIDEO_SEEK_STEP_MILLIS)
+        VIDEO_SEEK_FORWARD -> seekBy(VIDEO_SEEK_STEP_MILLIS)
         else -> false
     }
 
@@ -614,5 +616,8 @@ class LocalDashVideoSource(context: Context) {
         const val MAX_SCALE = 4f
         const val MAX_PAN = 1.5f
         const val VIDEO_PLAY_PAUSE = 0
+        const val VIDEO_SEEK_FORWARD = 1
+        const val VIDEO_SEEK_BACKWARD = 2
+        const val VIDEO_SEEK_STEP_MILLIS = 10_000L
     }
 }

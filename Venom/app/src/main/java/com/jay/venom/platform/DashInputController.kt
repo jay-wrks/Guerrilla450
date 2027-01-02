@@ -230,7 +230,7 @@ class DashInputController internal constructor(
             DashDisplayView.HOME -> when (button) {
                 Button.LEFT -> current = before.copy(focus = before.focus - 1)
                 Button.RIGHT -> current = before.copy(focus = before.focus + 1)
-                Button.PRESS -> {
+                Button.DOWN -> {
                     val selected = ring[Math.floorMod(before.focus, ring.size)]
                     current = before.copy(view = selected)
                 }

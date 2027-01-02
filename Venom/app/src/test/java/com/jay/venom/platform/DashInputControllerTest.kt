@@ -29,12 +29,12 @@ class DashInputControllerTest {
         assertEquals(1, controller.snapshot().focus)
 
         controller.hear(20)
-        controller.hear(5)
+        controller.hear(7)
         assertEquals(DashDisplayView.MAP, controller.snapshot().view)
 
         val rightController = controller()
         rightController.hear(19)
-        rightController.hear(5)
+        rightController.hear(7)
         assertEquals(DashDisplayView.YOUTUBE, rightController.snapshot().view)
     }
 
@@ -47,6 +47,8 @@ class DashInputControllerTest {
         controller.hear(0x0a)
         assertEquals(1, controller.snapshot().focus)
         controller.hear(0x18)
+        assertEquals(DashDisplayView.HOME, controller.snapshot().view)
+        controller.hear(0x07)
         assertEquals(DashDisplayView.MUSIC, controller.snapshot().view)
         controller.hear(0x07)
         assertEquals(DashDisplayView.HOME, controller.snapshot().view)
@@ -73,7 +75,7 @@ class DashInputControllerTest {
 
         controller.hear(11)
         now += 1_000L
-        controller.hear(24)
+        controller.hear(7)
 
         assertEquals(DashDisplayView.MUSIC, controller.snapshot().view)
         controller.hear(0x07)
@@ -108,7 +110,7 @@ class DashInputControllerTest {
 
         controller.hear(20)
         assertEquals(0, controller.snapshot().focus)
-        controller.hear(5)
+        controller.hear(7)
         assertEquals(DashDisplayView.MAP, controller.snapshot().view)
         controller.hear(18)
         assertEquals(DashDisplayView.HOME, controller.snapshot().view)
@@ -118,7 +120,7 @@ class DashInputControllerTest {
     fun mapLeftAndRightZoomAndDownReturnsToMenu() {
         val controller = controller()
         controller.hear(20)
-        controller.hear(5)
+        controller.hear(7)
 
         controller.hear(20)
         assertEquals(16, controller.snapshot().mapZoom)
@@ -192,6 +194,21 @@ class DashInputControllerTest {
         )
     }
 
+    @Test
+    fun videoLeftAndRightSeekAndPressTogglesPlayback() {
+        val keys = mutableListOf<Int>()
+        val controller = controller(sendVideoKey = { keys += it; true })
+        openView(controller, ringIndex = 2)
+
+        controller.hear(20)
+        controller.hear(19)
+        controller.hear(5)
+
+        assertEquals(listOf(2, 1, 0), keys)
+        controller.hear(7)
+        assertEquals(DashDisplayView.HOME, controller.snapshot().view)
+    }
+
     private fun openView(controller: DashInputController, ringIndex: Int) {
         val currentFocus = controller.snapshot().focus
         val rightSteps = Math.floorMod(ringIndex - currentFocus, 3)
@@ -201,7 +218,7 @@ class DashInputControllerTest {
         } else {
             repeat(leftSteps) { controller.hear(20) }
         }
-        controller.hear(5)
+        controller.hear(7)
     }
 
     private fun controller(
