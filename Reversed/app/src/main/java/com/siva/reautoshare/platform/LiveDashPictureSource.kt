@@ -2,20 +2,25 @@ package com.siva.reautoshare.platform
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
+import android.graphics.Typeface
 import android.os.SystemClock
 import android.text.TextUtils
 import android.text.TextPaint
+import com.siva.reautoshare.R
 import com.siva.reautoshare.ride.LiveRideSnapshot
 import com.siva.reautoshare.ride.DashTrailGeometry
 import com.siva.reautoshare.ride.GpxRoute
@@ -29,6 +34,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -51,8 +57,41 @@ private val ROAD_STOPS = floatArrayOf(
     600f,
 )
 
+private fun decodeMenuArtwork(context: Context, resourceId: Int): Bitmap {
+    val options = BitmapFactory.Options().apply { inSampleSize = 8 }
+    return checkNotNull(
+        BitmapFactory.decodeResource(context.resources, resourceId, options),
+    ) { "Dash menu artwork could not be decoded: $resourceId" }
+}
+
 class LiveDashPictureSource(context: Context) {
     private val mapRenderer = OpenFreeMapDashRenderer(context.applicationContext)
+    private val dashBackground = checkNotNull(
+        BitmapFactory.decodeResource(context.resources, R.drawable.dash_background),
+    ) { "Dash background could not be decoded" }
+    private val dashBackgroundDestination = RectF(0f, 0f, 526f, 300f)
+    private val dashBackgroundPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val menuArtwork = mapOf(
+        DashDisplayView.MAP to decodeMenuArtwork(context, R.drawable.dash_map_artwork),
+        DashDisplayView.MUSIC to decodeMenuArtwork(context, R.drawable.dash_music_artwork),
+        DashDisplayView.YOUTUBE to decodeMenuArtwork(context, R.drawable.dash_youtube_artwork),
+    )
+    private val menuHolders = mapOf(
+        DashDisplayView.MAP to decodeMenuArtwork(context, R.drawable.dash_holder_map),
+        DashDisplayView.MUSIC to decodeMenuArtwork(context, R.drawable.dash_holder_music),
+        DashDisplayView.YOUTUBE to decodeMenuArtwork(context, R.drawable.dash_holder_youtube),
+    )
+    private val menuHolderPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val menuArtworkOutlinePaint =
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+        }
+    private val menuArtworkPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val dashTypeface = Typeface.create(
+        context.resources.getFont(R.font.oxanium_variable),
+        600,
+        false,
+    )
     private val frameClip = Path().apply {
         addRoundRect(
             RectF(0f, 0f, DASH_FRAME_WIDTH, DASH_FRAME_HEIGHT),
@@ -194,6 +233,12 @@ class LiveDashPictureSource(context: Context) {
     fun draw(canvas: Canvas) {
         val current = state
         canvas.drawColor(Color.rgb(5, 6, 13))
+        canvas.drawBitmap(
+            dashBackground,
+            null,
+            dashBackgroundDestination,
+            dashBackgroundPaint,
+        )
         val frameSave = canvas.save()
         canvas.clipPath(frameClip)
         try {
@@ -231,18 +276,6 @@ class LiveDashPictureSource(context: Context) {
 
     private fun drawHome(canvas: Canvas, display: DashInputSnapshot) {
         val focus = display.focus
-        val selected = menuRing[Math.floorMod(focus, menuRing.size)]
-        val accent = accent(selected)
-        val paint = paint()
-        paint.color = accent
-        val backgroundSave = canvas.save()
-        canvas.clipRect(0f, 0f, 526f, 300f)
-        canvas.drawCircle(263f, 300f, 300f, paint)
-        canvas.restoreToCount(backgroundSave)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2f
-        paint.color = -14275507
-        canvas.drawArc(RectF(-37f, 0f, 563f, 600f), 185f, 170f, false, paint)
 
         val size = menuRing.size
         val targetFocus = focus.toFloat()
@@ -259,30 +292,10 @@ class LiveDashPictureSource(context: Context) {
             }
             if (offset > size / 2f) offset -= size
             val progress = (1f - abs(offset)).coerceIn(0f, 1f)
-            val radius = 22f * progress + 17f
-            val radians = Math.toRadians(offset * 30.0 - 90.0)
-            val x = 263f + 208f * cos(radians).toFloat()
-            val y = 263f + 208f * sin(radians).toFloat()
-            paint.style = Paint.Style.FILL
-            paint.color = -16447987
-            canvas.drawCircle(x, y, 5f + radius, paint)
-            paint.color = blend(-15460042, accent(view), progress)
-            canvas.drawCircle(x, y, radius, paint)
-            paint.style = Paint.Style.STROKE
-            paint.color = accent(view)
-            paint.strokeWidth = progress + 2f
-            canvas.drawCircle(x, y, radius, paint)
-            drawMenuIcon(
-                canvas,
-                view,
-                x,
-                y,
-                radius * 1.08f,
-                blend(-4932390, -16447987, progress),
-            )
+            val x = 263f + offset * 148f
+            drawMenuIcon(canvas, view, x, 148f, progress)
         }
-        drawText(canvas, label(selected), 176f, 40f, -657409, outlined = true)
-        drawText(canvas, "Press to open", 236f, 15f, -4932390)
+        drawText(canvas, "Press to open", 276f, 14f, -4932390)
     }
 
     private fun drawMenuIcon(
@@ -290,87 +303,94 @@ class LiveDashPictureSource(context: Context) {
         view: DashDisplayView,
         centerX: Float,
         centerY: Float,
-        size: Float,
-        color: Int,
+        focus: Float,
     ) {
-        val saved = canvas.save()
-        canvas.translate(centerX - size / 2f, centerY - size / 2f)
-        canvas.scale(size / 24f, size / 24f)
-        val paint = paint().apply {
-            this.color = color
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+        val holder = checkNotNull(menuHolders[view]) {
+            "Missing holder for dash menu item: $view"
         }
-        val path = Path()
-        when (view) {
-            DashDisplayView.HOME -> Unit
-            DashDisplayView.SPEED -> {
-                canvas.drawArc(RectF(4f, 4f, 20f, 20f), 135f, 270f, false, paint)
-                canvas.drawLine(12f, 12f, 17f, 7f, paint)
-                canvas.drawCircle(12f, 12f, 1.2f, paint)
-            }
-            DashDisplayView.MAP -> {
-                path.moveTo(3f, 6f)
-                path.lineTo(9f, 3.5f)
-                path.lineTo(15f, 6f)
-                path.lineTo(21f, 3.5f)
-                path.lineTo(21f, 18f)
-                path.lineTo(15f, 20.5f)
-                path.lineTo(9f, 18f)
-                path.lineTo(3f, 20.5f)
-                path.close()
-                canvas.drawPath(path, paint)
-                canvas.drawLine(9f, 4f, 9f, 18f, paint)
-                canvas.drawLine(15f, 6f, 15f, 20f, paint)
-            }
-            DashDisplayView.MUSIC -> {
-                path.moveTo(14f, 5f)
-                path.lineTo(20f, 4f)
-                path.lineTo(20f, 16f)
-                canvas.drawPath(path, paint)
-                canvas.drawLine(14f, 5f, 14f, 17f, paint)
-                canvas.drawCircle(11f, 18f, 3f, paint)
-                canvas.drawCircle(17f, 17f, 3f, paint)
-            }
-            DashDisplayView.YOUTUBE -> {
-                paint.style = Paint.Style.FILL
-                canvas.drawRoundRect(RectF(3f, 6f, 21f, 18f), 3f, 3f, paint)
-                paint.color = -15460042
-                path.moveTo(10f, 8.5f)
-                path.lineTo(16f, 12f)
-                path.lineTo(10f, 15.5f)
-                path.close()
-                canvas.drawPath(path, paint)
-            }
-            DashDisplayView.CALLS -> {
-                path.moveTo(7f, 4f)
-                path.cubicTo(5f, 4f, 4f, 6f, 5f, 9f)
-                path.cubicTo(7f, 14f, 10f, 17f, 15f, 19f)
-                path.cubicTo(18f, 20f, 20f, 19f, 20f, 17f)
-                path.lineTo(16f, 14f)
-                path.lineTo(13f, 16f)
-                path.cubicTo(10f, 14f, 9f, 13f, 8f, 10f)
-                path.lineTo(10f, 7f)
-                path.close()
-                canvas.drawPath(path, paint)
-            }
-            DashDisplayView.WEATHER -> {
-                canvas.drawArc(RectF(3f, 4f, 21f, 20f), 180f, 180f, false, paint)
-                canvas.drawLine(3f, 12f, 21f, 12f, paint)
-                canvas.drawLine(12f, 12f, 12f, 19f, paint)
-                path.moveTo(12f, 19f)
-                path.cubicTo(12f, 22f, 17f, 22f, 16f, 19f)
-                canvas.drawPath(path, paint)
-            }
-            DashDisplayView.DEVICES -> {
-                canvas.drawArc(RectF(4f, 3f, 20f, 21f), 180f, 180f, false, paint)
-                canvas.drawRoundRect(RectF(3f, 11f, 7f, 17f), 1.5f, 1.5f, paint)
-                canvas.drawRoundRect(RectF(17f, 11f, 21f, 17f), 1.5f, 1.5f, paint)
+        val holderHeight = 88f + 90f * focus
+        val holderWidth = holderHeight * (1122f / 1402f)
+        val holderTop = centerY - holderHeight / 2f
+        val holderDestination = RectF(
+            centerX - holderWidth / 2f,
+            holderTop,
+            centerX + holderWidth / 2f,
+            holderTop + holderHeight,
+        )
+        if (focus > 0.5f) {
+            for (offsetY in -1..1) {
+                for (offsetX in -1..1) {
+                    if (offsetX == 0 && offsetY == 0) continue
+                    canvas.drawBitmap(
+                        holder,
+                        null,
+                        RectF(holderDestination).apply {
+                            offset(offsetX * 0.5f, offsetY * 0.5f)
+                        },
+                        menuArtworkOutlinePaint,
+                    )
+                }
             }
         }
-        canvas.restoreToCount(saved)
+        canvas.drawBitmap(holder, null, holderDestination, menuHolderPaint)
+        val artwork = checkNotNull(menuArtwork[view]) {
+            "Missing artwork for dash menu item: $view"
+        }
+        val artworkSize = min(holderWidth * 0.68f, holderHeight * 0.40f)
+        val artworkCenterY = holderTop + holderHeight / 3f
+        val artworkInsetX = artwork.width / 8
+        val artworkInsetY = artwork.height / 8
+        val artworkSource = Rect(
+            artworkInsetX,
+            artworkInsetY,
+            artwork.width - artworkInsetX,
+            artwork.height - artworkInsetY,
+        )
+        val artworkDestination = RectF(
+            centerX - artworkSize / 2f,
+            artworkCenterY - artworkSize / 2f,
+            centerX + artworkSize / 2f,
+            artworkCenterY + artworkSize / 2f,
+        )
+        for (offsetY in -1..1) {
+            for (offsetX in -1..1) {
+                if (offsetX == 0 && offsetY == 0) continue
+                canvas.drawBitmap(
+                    artwork,
+                    artworkSource,
+                    RectF(artworkDestination).apply {
+                        offset(offsetX * 0.5f, offsetY * 0.5f)
+                    },
+                    menuArtworkOutlinePaint,
+                )
+            }
+        }
+        canvas.drawBitmap(artwork, artworkSource, artworkDestination, menuArtworkPaint)
+        val requestedLabelSize = 18f + focus * 6f
+        val maxLabelWidth = holderWidth * 0.94f
+        val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = dashTypeface
+            textSize = requestedLabelSize
+        }
+        val labelSize = requestedLabelSize * min(
+            1f,
+            maxLabelWidth * 0.82f /
+                labelPaint.measureText(label(view)).coerceAtLeast(1f),
+        )
+        labelPaint.textSize = labelSize
+        val labelCenterY = holderTop + holderHeight * 0.68f
+        val labelBaseline = labelCenterY -
+            (labelPaint.fontMetrics.ascent + labelPaint.fontMetrics.descent) / 2f
+        drawText(
+            canvas,
+            label(view),
+            labelBaseline,
+            labelSize,
+            if (focus > 0.5f) -657409 else -4932390,
+            outlined = true,
+            maxWidth = maxLabelWidth,
+            centerX = centerX,
+        )
     }
 
     private fun drawSpeed(canvas: Canvas, state: State) {
@@ -2321,10 +2341,7 @@ class LiveDashPictureSource(context: Context) {
         centerX: Float = 263f,
     ) {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = android.graphics.Typeface.create(
-                "sans",
-                android.graphics.Typeface.NORMAL,
-            )
+            typeface = dashTypeface
             textAlign = Paint.Align.CENTER
             textSize = size
         }
@@ -2346,7 +2363,7 @@ class LiveDashPictureSource(context: Context) {
     }
 
     private fun paint() = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = android.graphics.Typeface.create("sans", android.graphics.Typeface.NORMAL)
+        typeface = dashTypeface
     }
 
     private fun accent(view: DashDisplayView): Int = when (view) {

@@ -50,6 +50,11 @@ outgoing Canvas scene is not decoded from RTP/H.264.
 Choose **Destination** to select a route; the app returns
 to **Preview** when the route is ready. The menu opens with Music selected,
 with Maps on the left and YouTube on the right, and animates focus changes.
+The menu uses the supplied background and holder artwork for Maps, Music, and
+YouTube, and Oxanium at weight 600; the font's OFL license is included in
+`app/src/main/assets/OFL-Oxanium.txt`. Each menu symbol is centered in the
+upper portion of its holder, with its name centered below; the focused holder
+grows while remaining centered.
 Opening Maps before choosing a destination prompts you to set one on the phone;
 after route selection it shows the route. On Maps, Left/Right zoom out/in and
 Down returns to the menu.
